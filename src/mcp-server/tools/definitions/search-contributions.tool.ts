@@ -14,7 +14,7 @@ import {
 } from '@/services/openfec/openfec-service.js';
 import type { FecParams } from '@/services/openfec/types.js';
 import { validateStateCode } from './utils/code-validators.js';
-import { currentCycle } from './utils/election-cycle.js';
+import { currentCycle, toEvenCycle } from './utils/election-cycle.js';
 import {
   APPROXIMATE_COUNT_NOTICE,
   approximateCount,
@@ -26,6 +26,7 @@ import {
   formatEmptyResult,
   formatExhaustedResult,
   formatSearchCriteria,
+  headerText,
   itemizedPageNotice,
   PaginationSchema,
   renderRecord,
@@ -237,7 +238,7 @@ export const searchContributions = tool('openfec_search_contributions', {
       .number()
       .optional()
       .describe(
-        'Two-year election cycle (e.g., 2024). Even years only. Defaults to current cycle for itemized mode and for candidate-scoped by_size/by_state, where it names the election: those totals cover the full election period ending in it (4yr president, 6yr senate, 2yr house), not this two-year cycle alone.',
+        'Two-year election cycle (e.g., 2024); an odd year maps to the even cycle that contains it. Defaults to current cycle for itemized mode and for candidate-scoped by_size/by_state, where it names the election: those totals cover the full election period ending in it (4yr president, 6yr senate, 2yr house), not this two-year cycle alone.',
       ),
     min_date: z
       .string()
@@ -295,7 +296,7 @@ export const searchContributions = tool('openfec_search_contributions', {
         z
           .looseObject({})
           .describe(
-            'Itemized contribution record (mode=itemized) or aggregate row (mode=by_size, by_state, by_employer, by_occupation). An itemized row with memo_code "X" (memoed_subtotal true) is a memo entry: it itemizes or restates another row and FEC leaves it out of report totals, so never add it to the other rows. by_size rows carry size_range, the dollar range of the size bucket; the $200-and-under bucket includes unitemized contributions, so its count is null.',
+            'Itemized contribution record (mode=itemized) or aggregate row (mode=by_size, by_state, by_employer, by_occupation). On an itemized row, link_id is a string: the sub_id of the filing that reported the row, as openfec_search_filings returns it. An itemized row with memo_code "X" (memoed_subtotal true) is a memo entry: it itemizes or restates another row and FEC leaves it out of report totals, so never add it to the other rows. by_size rows carry size_range, the dollar range of the size bucket; the $200-and-under bucket includes unitemized contributions, so its count is null.',
           ),
       )
       .describe(
@@ -344,13 +345,15 @@ export const searchContributions = tool('openfec_search_contributions', {
       .string()
       .optional()
       .describe(
-        'Guidance when the response needs context: how to broaden a search that matched nothing, which requested position ran out when contributions did match, that an unscoped by_size or by_state page lists per-committee buckets, that the total is an estimate, or how many rows on the page are memo entries not to sum with the rest.',
+        'Guidance when the response needs context: which even cycle an odd cycle input mapped to, how to broaden a search that matched nothing, which requested position ran out when contributions did match, that an unscoped by_size or by_state page lists per-committee buckets, that the total is an estimate, or how many rows on the page are memo entries not to sum with the rest.',
       ),
   },
 
   async handler(input, ctx) {
     const fec = getOpenFecService();
     const mode = input.mode;
+    /** Upstream answers an odd cycle with a 422 or no rows, so every read uses the even cycle containing it. */
+    const { cycle: requestedCycle, notice: cycleNotice } = toEvenCycle(input.cycle);
 
     if (input.committee_id) validateCommitteeId(input.committee_id);
     if (input.contributor_id) validateCommitteeId(input.contributor_id, 'contributor_id');
@@ -389,9 +392,9 @@ export const searchContributions = tool('openfec_search_contributions', {
         });
       }
 
-      const cycle = input.cycle ?? currentCycle();
+      const cycle = requestedCycle ?? currentCycle();
       /**
-       * The cycle can default, and a default the caller cannot see is the
+       * The cycle can default or map, and a value the caller cannot see is the
        * failure the criteria echo exists to close — so the echo and the cursor
        * identity are both built from the effective values, not the raw input.
        */
@@ -440,11 +443,16 @@ export const searchContributions = tool('openfec_search_contributions', {
       });
 
       ctx.enrich.total(result.pagination.count);
-      const notice = itemizedPageNotice(
-        result.pagination,
-        trimmed.results,
-        'No itemized contributions matched. Try a different cycle or broaden name/employer filters.',
-      );
+      const notice = [
+        cycleNotice,
+        itemizedPageNotice(
+          result.pagination,
+          trimmed.results,
+          'No itemized contributions matched. Try a different cycle or broaden name/employer filters.',
+        ),
+      ]
+        .filter(Boolean)
+        .join(' ');
       if (notice) ctx.enrich.notice(notice);
 
       return {
@@ -515,7 +523,7 @@ export const searchContributions = tool('openfec_search_contributions', {
         },
       );
     }
-    const cycle = input.cycle ?? (useByCandidate ? currentCycle() : undefined);
+    const cycle = requestedCycle ?? (useByCandidate ? currentCycle() : undefined);
 
     const params: FecParams = {
       page: input.page ?? 1,
@@ -538,21 +546,22 @@ export const searchContributions = tool('openfec_search_contributions', {
     const result = await fec.getContributionAggregates(aggregateMode, params, ctx);
     ctx.log.info('Contribution aggregates fetched', {
       mode: aggregateMode,
+      cycle,
       count: result.pagination.count,
       returned: result.results.length,
     });
 
     ctx.enrich.total(result.pagination.count);
+    /** `notice` is last-wins, so every sentence this page earns goes out in one call. */
+    const notices = cycleNotice ? [cycleNotice] : [];
     const exhausted = exhaustedPage(result.pagination, result.results.length);
     if (exhausted) {
-      ctx.enrich.notice(describeExhaustedPosition(exhausted));
+      notices.push(describeExhaustedPosition(exhausted));
     } else if (result.results.length === 0) {
-      ctx.enrich.notice(
+      notices.push(
         'No contribution aggregates matched. Verify the committee_id or candidate_id is correct.',
       );
     } else {
-      /** `notice` is last-wins, so every sentence this page earns goes out in one call. */
-      const notices: string[] = [];
       if (
         (mode === 'by_size' || mode === 'by_state') &&
         !input.committee_id &&
@@ -561,8 +570,8 @@ export const searchContributions = tool('openfec_search_contributions', {
         notices.push(UNSCOPED_AGGREGATE_NOTICE);
       }
       if (result.pagination.is_count_exact === false) notices.push(APPROXIMATE_COUNT_NOTICE);
-      if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
     }
+    if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
 
     return {
       results: mode === 'by_size' ? result.results.map(labelSizeBucket) : result.results,
@@ -603,7 +612,8 @@ export const searchContributions = tool('openfec_search_contributions', {
       }
       const renderers = committeeRenderers(result);
       for (const r of result.results) {
-        const header = markRowKinds(`**${String(r.contributor_name ?? 'Unknown')}**`, r);
+        const name = headerText(String(r.contributor_name ?? 'Unknown'));
+        const header = markRowKinds(`**${name}**`, r);
         lines.push(`${header}\n${renderRecord(r, new Set(['contributor_name']), renderers)}`);
       }
       lines.push(...formatCommitteeMaps(result));

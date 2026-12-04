@@ -143,6 +143,14 @@ describe('moneyTrailPrompt', () => {
       expect(related).toContain('Leadership PACs');
       expect(related).toContain('Joint fundraising committees');
     });
+
+    /** Candidate totals read the full election period by default; committee totals read two-year cycles. */
+    it('has step 1 say the candidate totals span the full election period and committee totals one cycle', () => {
+      const step1 = section(text, 1);
+      expect(step1).toContain('full election period');
+      expect(step1).toContain('unless you pass election_full: false');
+      expect(step1).toContain('committee totals in step 2 are per two-year cycle');
+    });
   });
 
   /**
@@ -178,6 +186,24 @@ describe('moneyTrailPrompt', () => {
     );
 
     expect(firstMessage({ candidate_id: 'P00003392' }).content.text).not.toContain('Pass cycle=');
+  });
+
+  it('writes the even cycle an odd year maps to, and the year it came from', () => {
+    const text = firstMessage({ candidate_id: 'P00003392', cycle: '2023' }).content.text;
+
+    expect(text.split('\n')[0]).toContain('for the 2024 cycle');
+    expect(text).toContain(
+      'Cycle 2023 maps to 2024: FEC cycles are named for their even closing year, and 2024 covers January 2023 – December 2024.',
+    );
+    expect(text).toContain('Pass cycle=2024');
+    expect(text).not.toContain('cycle=2023');
+  });
+
+  it('writes an even cycle as given, with no mapping sentence', () => {
+    const text = firstMessage({ candidate_id: 'P00003392', cycle: '2024' }).content.text;
+
+    expect(text).toContain('Pass cycle=2024');
+    expect(text).not.toContain('maps to');
   });
 
   it('args parsing validates schema', () => {

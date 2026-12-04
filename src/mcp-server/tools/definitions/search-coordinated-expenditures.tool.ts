@@ -8,6 +8,7 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { getOpenFecService } from '@/services/openfec/openfec-service.js';
 import type { FecParams } from '@/services/openfec/types.js';
+import { toEvenCycle } from './utils/election-cycle.js';
 import {
   buildSearchCriteria,
   describeExhaustedPosition,
@@ -17,6 +18,7 @@ import {
   formatEmptyResult,
   formatExhaustedResult,
   formatSearchCriteria,
+  headerText,
   PaginationSchema,
   renderRecord,
   SearchCriteriaSchema,
@@ -35,6 +37,27 @@ import {
   HoistedCommitteeSchema,
   trimScheduleRows,
 } from './utils/trim-schedule-row.js';
+
+/** Fields a row's header shows, left out of its field lines. */
+const HEADER_KEYS: ReadonlySet<string> = new Set([
+  'candidate_name',
+  'expenditure_amount',
+  'expenditure_date',
+]);
+
+/**
+ * A row's header, `**$N for NAME** — DATE` plus a memo marker, every upstream
+ * value encoded for one line. The date is written as filed: it appears nowhere
+ * else in the row's text.
+ */
+function rowHeader(row: Record<string, unknown>): string {
+  const candidate = str(row, 'candidate_name') || str(row, 'candidate_id') || 'Unknown';
+  const date = str(row, 'expenditure_date');
+  return markRowKinds(
+    `**${fmt$(row.expenditure_amount)} for ${headerText(candidate)}**${date ? ` — ${headerText(date)}` : ''}`,
+    row,
+  );
+}
 
 export const searchCoordinatedExpenditures = tool('openfec_search_coordinated_expenditures', {
   description:
@@ -58,7 +81,7 @@ export const searchCoordinatedExpenditures = tool('openfec_search_coordinated_ex
       .number()
       .optional()
       .describe(
-        'Two-year election cycle (e.g., 2024). Even years only. Omitting it searches every cycle on record.',
+        'Two-year election cycle (e.g., 2024); an odd year maps to the even cycle that contains it. Omitting it searches every cycle on record.',
       ),
     payee_name: z
       .string()
@@ -91,7 +114,7 @@ export const searchCoordinatedExpenditures = tool('openfec_search_coordinated_ex
         z
           .looseObject({})
           .describe(
-            'Coordinated expenditure record; common keys include expenditure_date, expenditure_amount, payee_name, candidate_id, candidate_name, candidate_office, expenditure_type_full, pdf_url, and subordinate_committee_id — the committee the expenditure was attributed to, which is usually the spender but can be another committee; look it up with openfec_search_committees. The spender is committee_id: its record is the hoisted committee on a query scoped to one committee_id, otherwise its entry in committees. A row with memo_code "X" is a memo entry: it itemizes another row, named by back_reference_transaction_id when filed, or restates earlier activity, and FEC leaves it out of report totals — never add it to the other rows.',
+            'Coordinated expenditure record; common keys include expenditure_date, expenditure_amount, payee_name, candidate_id, candidate_name, candidate_office, expenditure_type_full, pdf_url, and subordinate_committee_id — the committee the expenditure was attributed to, which is usually the spender but can be another committee; look it up with openfec_search_committees. Each row also carries link_id, a string: the sub_id of the filing that reported the row, as openfec_search_filings returns it. The spender is committee_id: its record is the hoisted committee on a query scoped to one committee_id, otherwise its entry in committees. A row with memo_code "X" is a memo entry: it itemizes another row, named by back_reference_transaction_id when filed, or restates earlier activity, and FEC leaves it out of report totals — never add it to the other rows.',
           ),
       )
       .describe('Coordinated expenditure result set; one record per itemized transaction.'),
@@ -109,7 +132,7 @@ export const searchCoordinatedExpenditures = tool('openfec_search_coordinated_ex
       .string()
       .optional()
       .describe(
-        'Guidance when the response needs context: how to broaden a search that matched nothing, which requested position ran out when expenditures did match, or how many rows on the page are memo entries not to be added to the rest.',
+        'Guidance when the response needs context: which even cycle an odd cycle input mapped to, how to broaden a search that matched nothing, which requested position ran out when expenditures did match, or how many rows on the page are memo entries not to be added to the rest.',
       ),
   },
 
@@ -120,11 +143,13 @@ export const searchCoordinatedExpenditures = tool('openfec_search_coordinated_ex
     validateScheduleRanges(input);
 
     const fec = getOpenFecService();
+    /** Upstream answers an odd cycle with no rows, so the search uses the even cycle containing it. */
+    const { cycle, notice: cycleNotice } = toEvenCycle(input.cycle);
 
     const params: FecParams = { page: input.page, per_page: input.per_page };
     if (input.committee_id) params.committee_id = input.committee_id;
     if (input.candidate_id) params.candidate_id = input.candidate_id;
-    if (input.cycle !== undefined) params.cycle = input.cycle;
+    if (cycle !== undefined) params.cycle = cycle;
     if (input.payee_name) params.payee_name = input.payee_name;
     if (input.min_date) params.min_date = input.min_date;
     if (input.max_date) params.max_date = input.max_date;
@@ -135,7 +160,7 @@ export const searchCoordinatedExpenditures = tool('openfec_search_coordinated_ex
     ctx.log.info('Searching coordinated expenditures', {
       committee_id: input.committee_id,
       candidate_id: input.candidate_id,
-      cycle: input.cycle,
+      cycle,
     });
 
     const result = await fec.searchCoordinatedExpenditures(params, ctx);
@@ -156,24 +181,26 @@ export const searchCoordinatedExpenditures = tool('openfec_search_coordinated_ex
     });
 
     ctx.enrich.total(result.pagination.count);
+    /** `notice` is last-wins, so every sentence this page earns goes out in one call. */
+    const notices = cycleNotice ? [cycleNotice] : [];
     const exhausted = exhaustedPage(result.pagination, trimmed.results.length);
     if (exhausted) {
-      ctx.enrich.notice(describeExhaustedPosition(exhausted));
+      notices.push(describeExhaustedPosition(exhausted));
     } else if (trimmed.results.length === 0) {
-      ctx.enrich.notice(
+      notices.push(
         'No coordinated party expenditures matched. Try a different cycle, drop the committee_id or candidate_id filter, or confirm the committee is a party committee — only party committees report Schedule F.',
       );
     } else {
-      const notices = rowKindSentences(trimmed.results);
-      if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
+      notices.push(...rowKindSentences(trimmed.results));
     }
+    if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
 
     return {
       results: trimmed.results,
       ...(trimmed.committee ? { committee: trimmed.committee } : {}),
       ...(trimmed.committees ? { committees: trimmed.committees } : {}),
       pagination: toPagination(result.pagination),
-      search_criteria: buildSearchCriteria(input),
+      search_criteria: buildSearchCriteria({ ...input, cycle }),
     };
   },
 
@@ -187,18 +214,12 @@ export const searchCoordinatedExpenditures = tool('openfec_search_coordinated_ex
       );
     }
 
-    const headerKeys = new Set(['candidate_name', 'expenditure_amount', 'expenditure_date']);
     const renderers = committeeRenderers(result);
     const lines: string[] = [...formatHoistedCommittee(result.committee)];
 
     for (const row of result.results) {
-      const candidate = str(row, 'candidate_name') || str(row, 'candidate_id') || 'Unknown';
-      const date = str(row, 'expenditure_date').slice(0, 10);
-      const header = markRowKinds(
-        `**${fmt$(row.expenditure_amount)} for ${candidate}**${date ? ` — ${date}` : ''}`,
-        row,
-      );
-      const fields = renderRecord(row, headerKeys, renderers);
+      const header = rowHeader(row);
+      const fields = renderRecord(row, HEADER_KEYS, renderers);
       lines.push(fields ? `${header}\n${fields}` : header);
     }
     lines.push(...formatCommitteeMaps(result));

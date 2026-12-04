@@ -6,7 +6,7 @@
 
 import type { ContentBlock } from '@cyanheads/mcp-ts-core';
 import { McpError } from '@cyanheads/mcp-ts-core/errors';
-import { createMockContext, getEnrichment } from '@cyanheads/mcp-ts-core/testing';
+import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockService = {
@@ -37,6 +37,7 @@ vi.mock('@/services/openfec/openfec-service.js', async (importOriginal) => ({
 
 import { searchCommittees } from '@/mcp-server/tools/definitions/search-committees.tool.js';
 import { contractFailure, declaredRecovery } from './contract-failure.js';
+import { asParsed, HOSTILE_HEADER, readBack } from './markdown-readback.js';
 
 const PAGE = { page: 1, pages: 1, count: 0, per_page: 20 };
 
@@ -274,6 +275,20 @@ describe('searchCommittees', () => {
   });
 
   describe('format', () => {
+    it('reads every upstream value in the record header back exactly', () => {
+      const blocks = searchCommittees.format!({
+        committees: [{ committee_id: HOSTILE_HEADER, name: HOSTILE_HEADER, state: 'DE' }],
+        pagination: { ...PAGE, count: 1 },
+        search_criteria: {},
+      });
+
+      const parsed = readBack(formatText(blocks));
+      const value = asParsed(HOSTILE_HEADER);
+      expect(parsed.blocks[0]?.lines).toEqual([`${value} (${value})`, 'state: DE']);
+      expect(parsed.html).toEqual([]);
+      expect(parsed.links).toEqual([]);
+    });
+
     it('renders the criteria echo on a non-empty response', () => {
       const blocks = searchCommittees.format!({
         committees: [committeeRecord()],
@@ -360,6 +375,50 @@ describe('searchCommittees', () => {
       const text = formatText(searchCommittees.format!(result));
       expect(text).toContain('No results found.');
       expect(text).not.toContain('No results at this position');
+    });
+  });
+
+  describe('odd cycle', () => {
+    const call = async (input: Record<string, unknown>) => {
+      const result = await runToolContract(searchCommittees, input);
+      expect(result.isError).toBeFalsy();
+      const structured = result.structuredContent as {
+        notice?: string;
+        search_criteria: Record<string, unknown>;
+      };
+      const text = (result.content as ContentBlock[])
+        .map((block) => (block.type === 'text' ? block.text : ''))
+        .join('\n');
+      return { structured, text };
+    };
+
+    it('searches the even cycle containing an odd year and leads the notice with the mapping', async () => {
+      mockService.searchCommittees.mockResolvedValueOnce({ pagination: PAGE, results: [] });
+
+      const { structured, text } = await call({ query: 'Biden', cycle: 2023 });
+
+      expect(mockService.searchCommittees.mock.calls[0]![0]).toMatchObject({ cycle: 2024 });
+      expect(structured.search_criteria).toMatchObject({ cycle: 2024 });
+      const mapping =
+        'Cycle 2023 maps to 2024: FEC cycles are named for their even closing year, and 2024 covers January 2023 – December 2024.';
+      expect(structured.notice).toBe(
+        `${mapping} No committees matched. Try a partial name, remove type/designation filters, or search by candidate_id to find linked committees.`,
+      );
+      expect(text).toContain(mapping);
+    });
+
+    it('searches an even cycle as sent, with no notice', async () => {
+      mockService.searchCommittees.mockResolvedValueOnce({
+        pagination: { ...PAGE, count: 1 },
+        results: [committeeRecord()],
+      });
+
+      const { structured, text } = await call({ query: 'Biden', cycle: 2024 });
+
+      expect(mockService.searchCommittees.mock.calls[0]![0]).toMatchObject({ cycle: 2024 });
+      expect(structured.search_criteria).toMatchObject({ cycle: 2024 });
+      expect(structured).not.toHaveProperty('notice');
+      expect(text).not.toContain('maps to');
     });
   });
 });

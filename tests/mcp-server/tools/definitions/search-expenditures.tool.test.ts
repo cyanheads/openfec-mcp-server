@@ -40,6 +40,7 @@ import { searchExpenditures } from '@/mcp-server/tools/definitions/search-expend
 import { APPROXIMATE_COUNT_NOTICE } from '@/mcp-server/tools/definitions/utils/format-helpers.js';
 import { cursorQuery, encodeCursor } from '@/services/openfec/openfec-service.js';
 import { contractFailure, declaredRecovery } from './contract-failure.js';
+import { asParsed, HOSTILE_HEADER, readBack } from './markdown-readback.js';
 
 const PAGE = { page: 1, pages: 1, count: 0, per_page: 20 };
 
@@ -984,6 +985,30 @@ describe('searchExpenditures', () => {
       expect(text).toContain('Page 1 of 1');
     });
 
+    it('reads every upstream value in a row header back exactly', () => {
+      const blocks = searchExpenditures.format!({
+        results: [
+          {
+            support_oppose_indicator: HOSTILE_HEADER,
+            candidate_name: HOSTILE_HEADER,
+            memo_code: 'X',
+          },
+          { support_oppose_indicator: 'O', candidate_id: HOSTILE_HEADER },
+        ],
+        mode: 'itemized',
+        next_cursor: null,
+        count: 2,
+        search_criteria: {},
+      });
+
+      const parsed = readBack(formatText(blocks));
+      const value = asParsed(HOSTILE_HEADER);
+      expect(parsed.lines).toContain(`[${value}] ${value} · memo entry`);
+      expect(parsed.lines).toContain(`[OPPOSE] ${value}`);
+      expect(parsed.html).toEqual([]);
+      expect(parsed.links).toEqual([]);
+    });
+
     it('renders empty state with the mode that produced it', () => {
       const blocks = searchExpenditures.format!({
         results: [],
@@ -1494,6 +1519,147 @@ describe('searchExpenditures', () => {
     });
   });
 
+  /** FEC names each cycle for its even closing year; an odd year lies inside the next one. */
+  describe('odd cycle', () => {
+    const MAPPED_2023 =
+      'Cycle 2023 maps to 2024: FEC cycles are named for their even closing year, and 2024 covers January 2023 – December 2024.';
+    const MAPPED_2025 =
+      'Cycle 2025 maps to 2026: FEC cycles are named for their even closing year, and 2026 covers January 2025 – December 2026.';
+    const GAP = 'by_candidate totals come from periodic reports only';
+
+    const itemizedPage = (rows: unknown[]) =>
+      mockService.searchExpenditures.mockResolvedValueOnce({
+        pagination: { count: rows.length, per_page: 20 },
+        results: rows,
+        nextCursor: null,
+      });
+
+    const byCandidatePage = (rows: unknown[]) =>
+      mockService.getExpendituresByCandidate.mockResolvedValueOnce({
+        pagination: { ...PAGE, count: rows.length, pages: rows.length > 0 ? 1 : 0 },
+        results: rows,
+      });
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-10-15T12:00:00Z'));
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('sends, echoes, and binds the cursor to the even cycle, with the sentence on both surfaces', async () => {
+      itemizedPage([expenditureRecord()]);
+
+      const { structured, text } = surfaces(
+        await runToolContract(searchExpenditures, { candidate_id: 'S8GA00180', cycle: 2023 }),
+      );
+
+      const [params, query] = mockService.searchExpenditures.mock.calls[0]!;
+      expect(params.cycle).toBe(2024);
+      expect(query.args.cycle).toBe('2024');
+      expect(structured.search_criteria).toMatchObject({ cycle: 2024 });
+      expect(structured.notice).toBe(MAPPED_2023);
+      expect(text).toContain(MAPPED_2023);
+    });
+
+    it('leads the itemized zero-match guidance with the sentence, in one notice', async () => {
+      itemizedPage([]);
+
+      const { structured, text } = surfaces(
+        await runToolContract(searchExpenditures, { candidate_id: 'S8GA00180', cycle: 2023 }),
+      );
+
+      const notice = structured.notice ?? '';
+      expect(notice.indexOf(MAPPED_2023)).toBe(0);
+      expect(notice).toContain('No independent expenditures matched');
+      expect(text).toContain(notice);
+    });
+
+    it('resumes a cursor issued for 2023 when the caller re-sends 2023 or 2024', async () => {
+      itemizedPage([expenditureRecord()]);
+      await runToolContract(searchExpenditures, { candidate_id: 'S8GA00180', cycle: 2023 });
+      const issuedUnder = mockService.searchExpenditures.mock.calls[0]![1];
+      const cursor = encodeCursor({ last_index: '42' }, issuedUnder);
+
+      for (const cycle of [2023, 2024]) {
+        mockService.searchExpenditures.mockClear();
+        itemizedPage([expenditureRecord()]);
+
+        const result = await runToolContract(searchExpenditures, {
+          candidate_id: 'S8GA00180',
+          cycle,
+          cursor,
+        });
+
+        expect(result.isError).toBeFalsy();
+        expect(mockService.searchExpenditures.mock.calls[0]![0]).toMatchObject({
+          cycle: 2024,
+          last_index: '42',
+        });
+      }
+    });
+
+    it('sends an even itemized cycle unchanged, with no sentence', async () => {
+      itemizedPage([expenditureRecord()]);
+
+      const { structured, text } = surfaces(
+        await runToolContract(searchExpenditures, { candidate_id: 'S8GA00180', cycle: 2024 }),
+      );
+
+      expect(mockService.searchExpenditures.mock.calls[0]![0].cycle).toBe(2024);
+      expect(structured.notice).toBeUndefined();
+      expect(text).not.toContain('maps to');
+    });
+
+    it('reads 2025 as the current cycle in by_candidate: sentence first, then the notice gap naming 2026', async () => {
+      byCandidatePage([byCandidateRecord()]);
+
+      const { structured, text } = surfaces(
+        await runToolContract(searchExpenditures, {
+          mode: 'by_candidate',
+          candidate_id: 'S8GA00180',
+          cycle: 2025,
+        }),
+      );
+
+      expect(mockService.getExpendituresByCandidate.mock.calls[0]![0].cycle).toBe(2026);
+      expect(structured.search_criteria).toMatchObject({ cycle: 2026 });
+      const notice = structured.notice ?? '';
+      expect(notice.indexOf(MAPPED_2025)).toBe(0);
+      expect(notice.indexOf(GAP)).toBeGreaterThan(0);
+      expect(notice).toContain('candidate_id: "S8GA00180", cycle: 2026 — ');
+      expect(notice).not.toContain('cycle: 2025');
+      expect(text).toContain(notice);
+    });
+
+    it('reads 2023 as a past cycle in by_candidate: the sentence alone, no notice gap', async () => {
+      byCandidatePage([byCandidateRecord()]);
+
+      const { structured } = surfaces(
+        await runToolContract(searchExpenditures, {
+          mode: 'by_candidate',
+          candidate_id: 'S6PA00217',
+          cycle: 2023,
+        }),
+      );
+
+      expect(mockService.getExpendituresByCandidate.mock.calls[0]![0].cycle).toBe(2024);
+      expect(structured.notice).toBe(MAPPED_2023);
+    });
+
+    it('says an odd year maps to its even cycle in the cycle description', () => {
+      const description = searchExpenditures.input.shape.cycle.description ?? '';
+      expect(description).toContain('n odd year maps to the even cycle that contains it');
+      expect(description).not.toMatch(/even years? only/i);
+    });
+
+    it('names the mapping sentence in the notice description', () => {
+      expect(searchExpenditures.enrichment?.notice?.description).toContain('odd cycle');
+    });
+  });
+
   describe('state and party codes', () => {
     it.each([
       ['itemized', 'candidate_office_state', 'Georgia', 'invalid_state_code', {}],
@@ -1837,6 +2003,199 @@ describe('searchExpenditures', () => {
       expect(structured).not.toHaveProperty('committees');
       expect(text).not.toContain('**Committees referenced above**');
       expect(text).toContain('  committee_id: C00111111\n');
+    });
+  });
+
+  /**
+   * OpenFEC's full-election by_candidate aggregate names no spender on a row
+   * whose committee has no record in the election cycle; the two-year reads of
+   * the period's cycles name every one.
+   */
+  describe('unnamed spenders (by_candidate)', () => {
+    const GAP = 'by_candidate totals come from periodic reports only';
+    const MARKER = ' · spender not named by OpenFEC';
+    const CAUSE =
+      "name no spender (committee_id and committee_name are null): OpenFEC's full-election aggregate leaves out a spender with no committee record in the election cycle, such as one that terminated before it. The two-year reads of the period name each one: ";
+
+    const ossoff = (overrides: Record<string, unknown> = {}) =>
+      byCandidateRecord({
+        candidate_id: 'S8GA00180',
+        candidate_name: 'OSSOFF, T. JONATHAN',
+        support_oppose_indicator: 'S',
+        cycle: 2026,
+        ...overrides,
+      });
+    const unnamed = (overrides: Record<string, unknown> = {}) =>
+      ossoff({ committee_id: null, committee_name: null, ...overrides });
+
+    /** S8GA00180's 2026 full-election page, two spenders named and two not. */
+    const senatePage = () => [
+      ossoff({ committee_id: 'C00571703', committee_name: 'SLF PAC', total: 9_850_692.26 }),
+      unnamed({ total: 343_308.76, count: 4 }),
+      ossoff({ committee_id: 'C00753277', committee_name: 'A 2022 PAC', total: 200_000 }),
+      unnamed({ total: 193_303.75, count: 5 }),
+    ];
+
+    const run = (args: Record<string, unknown>, rows: unknown[]) => {
+      mockService.getExpendituresByCandidate.mockResolvedValueOnce({
+        pagination: { ...PAGE, count: rows.length, pages: rows.length > 0 ? 1 : 0 },
+        results: rows,
+      });
+      return runToolContract(searchExpenditures, { mode: 'by_candidate', ...args });
+    };
+
+    /** 2026 is a past cycle from here, so no 24/48-hour sentence joins the notice unless a test moves the clock. */
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2027-03-01T12:00:00Z'));
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('leaves a page whose rows all name a spender without the sentence or a marker', async () => {
+      const { structured, text } = surfaces(
+        await run({ candidate_id: 'S8GA00180', cycle: 2026 }, [
+          ossoff({ committee_id: 'C00571703', committee_name: 'SLF PAC' }),
+        ]),
+      );
+
+      expect(structured.notice).toBeUndefined();
+      expect(text).not.toContain(MARKER);
+    });
+
+    it('leaves an election_full: false page without the sentence', async () => {
+      const { structured } = surfaces(
+        await run({ candidate_id: 'S8GA00180', cycle: 2026, election_full: false }, [
+          unnamed({ total: 10 }),
+        ]),
+      );
+
+      expect(structured.notice).toBeUndefined();
+    });
+
+    it('counts and sums the unnamed rows of a Senate page and names the reads of its three cycles', async () => {
+      const { structured, text } = surfaces(
+        await run({ candidate_id: 'S8GA00180', cycle: 2026 }, senatePage()),
+      );
+
+      expect(structured.notice).toBe(
+        `2 of 4 rows on this page, totaling $536,612.51, ${CAUSE}mode: "by_candidate", election_full: false, one call per cycle for candidate_id: "S8GA00180" (cycle 2022, 2024, 2026).`,
+      );
+      expect(text).toContain(structured.notice);
+      expect(mockService.getExpendituresByCandidate).toHaveBeenCalledOnce();
+      const rows = structured.results as Record<string, unknown>[];
+      expect(rows.filter((row) => row.committee_id === null)).toHaveLength(2);
+      expect(rows[1]).toMatchObject({ committee_id: null, committee_name: null });
+    });
+
+    it('names the two cycles of a presidential period', async () => {
+      const { structured } = surfaces(
+        await run({ candidate_id: 'P80001571', cycle: 2024 }, [
+          byCandidateRecord({ candidate_id: 'P80001571', cycle: 2024 }),
+          byCandidateRecord({
+            candidate_id: 'P80001571',
+            cycle: 2024,
+            committee_id: null,
+            committee_name: null,
+            total: 1_500.5,
+          }),
+        ]),
+      );
+
+      expect(structured.notice).toContain('1 of 2 rows on this page, totaling $1,500.50, ');
+      expect(structured.notice).toContain('for candidate_id: "P80001571" (cycle 2022, 2024).');
+    });
+
+    it("lists each candidate_id among a race page's unnamed rows once, keeping the caller's support_oppose", async () => {
+      const { structured } = surfaces(
+        await run(
+          {
+            candidate_office: 'S',
+            candidate_office_state: 'GA',
+            support_oppose: 'O',
+            cycle: 2026,
+          },
+          [
+            unnamed({ support_oppose_indicator: 'O', total: 100 }),
+            unnamed({
+              candidate_id: 'S0GA00559',
+              candidate_name: 'WARNOCK, RAPHAEL',
+              support_oppose_indicator: 'O',
+              total: 50,
+            }),
+            unnamed({ support_oppose_indicator: 'O', total: 25.25 }),
+          ],
+        ),
+      );
+
+      expect(structured.notice).toContain('3 of 3 rows on this page, totaling $175.25, ');
+      expect(structured.notice).toContain(
+        'mode: "by_candidate", election_full: false, support_oppose: "O", one call per cycle for candidate_id: "S8GA00180" (cycle 2022, 2024, 2026); candidate_id: "S0GA00559" (cycle 2022, 2024, 2026).',
+      );
+    });
+
+    it('takes each election from its row when no cycle was sent', async () => {
+      const { structured } = surfaces(
+        await run({ candidate_id: 'S8GA00180' }, [
+          unnamed({ cycle: 2026, total: 1 }),
+          unnamed({ cycle: 2020, total: 2 }),
+          unnamed({ cycle: 2026, total: 3 }),
+        ]),
+      );
+
+      expect(structured.notice).toContain(
+        'for candidate_id: "S8GA00180" (cycle 2022, 2024, 2026); candidate_id: "S8GA00180" (cycle 2016, 2018, 2020).',
+      );
+    });
+
+    it('reports the cycles as unknown when neither the row nor the request establishes the office', async () => {
+      const { structured } = surfaces(
+        await run({ candidate_id: 'S8GA00180', cycle: 2026 }, [
+          unnamed({ candidate_id: 'X1234567', total: 7 }),
+        ]),
+      );
+
+      expect(structured.notice).toContain(
+        'for candidate_id: "X1234567" (cycles unknown: its office is not established).',
+      );
+    });
+
+    it('joins the odd-cycle and 24/48-hour sentences around it in one notice', async () => {
+      vi.setSystemTime(new Date('2026-10-15T12:00:00Z'));
+
+      const { structured, text } = surfaces(
+        await run({ candidate_id: 'S8GA00180', cycle: 2025 }, senatePage()),
+      );
+
+      const notice = structured.notice ?? '';
+      expect(notice.indexOf('Cycle 2025 maps to 2026')).toBe(0);
+      const unnamedAt = notice.indexOf('2 of 4 rows on this page, totaling $536,612.51');
+      expect(unnamedAt).toBeGreaterThan(0);
+      expect(notice.indexOf(GAP)).toBeGreaterThan(unnamedAt);
+      expect(notice).toContain('candidate_id: "S8GA00180" (cycle 2022, 2024, 2026).');
+      expect(text).toContain(notice);
+    });
+
+    it('marks each unnamed row in its content[] header, reading back exactly', async () => {
+      const { text } = surfaces(
+        await run({ candidate_id: 'S8GA00180', cycle: 2026 }, senatePage()),
+      );
+
+      expect(occurrences(text, MARKER)).toBe(2);
+      expect(text).toContain(`**[SUPPORT] OSSOFF, T. JONATHAN**${MARKER}\n`);
+      const parsed = readBack(text);
+      expect(parsed.lines).toContain(`[SUPPORT] OSSOFF, T. JONATHAN${MARKER}`);
+      expect(parsed.lines).toContain('[SUPPORT] OSSOFF, T. JONATHAN');
+      expect(parsed.html).toEqual([]);
+    });
+
+    it('describes unnamed spender rows in the results and notice descriptions', () => {
+      expect(searchExpenditures.output.shape.results.element.description).toContain(
+        'committee_id null',
+      );
+      expect(searchExpenditures.enrichment?.notice?.description).toContain('election_full: false');
     });
   });
 });

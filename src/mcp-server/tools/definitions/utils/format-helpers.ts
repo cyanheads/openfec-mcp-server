@@ -1,13 +1,40 @@
 /**
  * @fileoverview Shared formatting utilities for tool definition format() functions.
- * Centralizes USD formatting, safe record field access, and the pagination schema
- * reused across multiple tools.
+ * Centralizes USD formatting, safe record field access, the pagination schema
+ * reused across multiple tools, and the Markdown encoding of upstream and
+ * caller text: every string a `format()` writes that the server did not author
+ * goes through `escapeMarkdownInline`, or {@link headerText} where it must stay
+ * on one line, so `content[]` reads back under a CommonMark parse as the value
+ * `structuredContent` carries.
  * @module src/mcp-server/tools/definitions/format-helpers
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
+import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import type { PageResult } from '@/services/openfec/types.js';
 import { rowKindSentences } from './row-kinds.js';
+
+/**
+ * Upstream or caller text for a line that must stay one line — a record
+ * header, an ATX heading, a one-line summary or echo — encoded so a CommonMark
+ * parse reads it back exactly: `escapeMarkdownInline` per line, with each line
+ * break as `&#10;` rather than a hard break, which would end a heading. CR and
+ * CRLF read back as LF.
+ *
+ * Inside authored `**…**`, open at a line start or after a space and close
+ * before a space, a line break, or the end: emphasis then forms around any
+ * encoded value. Never place `;` directly after an encoded value — a value
+ * ending in `&amp` would become an entity — and never encode a value twice.
+ */
+export const headerText = (value: string): string =>
+  value
+    .split(/\r\n|\r|\n/)
+    .map(escapeMarkdownInline)
+    .join('&#10;');
+
+/** A search criterion's value as text: an object or array as its JSON. */
+const criterionText = (value: unknown): string =>
+  typeof value === 'object' ? JSON.stringify(value) : String(value);
 
 /**
  * Pagination params excluded from the search criteria echo — they address a
@@ -56,8 +83,7 @@ function formatNoRows(
   if (criteria && Object.keys(criteria).length > 0) {
     lines.push('', '**Search criteria used:**');
     for (const [key, value] of Object.entries(criteria)) {
-      const display = typeof value === 'object' ? JSON.stringify(value) : String(value);
-      lines.push(`  ${key}: ${display}`);
+      lines.push(`  ${headerText(key)}: ${escapeMarkdownInline(criterionText(value))}`);
     }
   }
 
@@ -195,7 +221,7 @@ export function formatExhaustedResult(
 export function formatSearchCriteria(criteria: Record<string, unknown> | undefined): string | null {
   if (!criteria) return null;
   const parts = Object.entries(criteria).map(
-    ([key, value]) => `${key}=${typeof value === 'object' ? JSON.stringify(value) : String(value)}`,
+    ([key, value]) => `${headerText(key)}=${headerText(criterionText(value))}`,
   );
   return parts.length > 0 ? `_Search criteria: ${parts.join(' · ')}_` : null;
 }
@@ -274,10 +300,14 @@ export function fmtTotal(count: number, approximate?: boolean, unit = 'total'): 
 export type RecordFieldRenderer = (value: unknown) => string | null;
 
 /**
- * Render all non-empty fields from a record as indented `key: value` lines.
- * Pass `skip` to exclude fields already rendered in a header line, and
- * `renderers` to give a field with a known nested shape its own rendering —
- * a renderer that declines the value leaves it on the generic path.
+ * Render all non-empty fields from a record as indented `key: value` lines,
+ * the key and a generically rendered value Markdown-encoded; a value spanning
+ * lines stays inside its field line through hard breaks. Pass `skip` to
+ * exclude fields already rendered in a header line, and `renderers` to give a
+ * field with a known nested shape its own rendering — a renderer returns
+ * encoded Markdown, and one that declines the value leaves it on the generic
+ * path. Only a record's own renderer applies: a field named for an `Object`
+ * prototype member takes the generic path.
  */
 export function renderRecord(
   rec: Record<string, unknown>,
@@ -287,24 +317,33 @@ export function renderRecord(
   const lines: string[] = [];
   for (const [key, value] of Object.entries(rec)) {
     if (skip?.has(key)) continue;
-    const text = renderers?.[key]?.(value) ?? renderValue(value);
-    if (text !== null) lines.push(text.startsWith('\n') ? `  ${key}:${text}` : `  ${key}: ${text}`);
+    const render = renderers && Object.hasOwn(renderers, key) ? renderers[key] : undefined;
+    const text = render?.(value) ?? renderValue(value);
+    if (text === null) continue;
+    const label = headerText(key);
+    lines.push(text.startsWith('\n') ? `  ${label}:${text}` : `  ${label}: ${text}`);
   }
   return lines.join('\n');
 }
 
-/** Format a single value for display. Returns null for empty/null/undefined. */
+/**
+ * Format a single value for display, Markdown-encoded: a string array and a
+ * nested value's JSON as one string each, so adjacent elements form no syntax
+ * between them. Returns null for empty/null/undefined.
+ */
 function renderValue(value: unknown): string | null {
   if (value === null || value === undefined || value === '') return null;
   if (typeof value === 'boolean') return String(value);
   if (typeof value === 'number') return String(value);
-  if (typeof value === 'string') return value;
+  if (typeof value === 'string') return escapeMarkdownInline(value);
   if (Array.isArray(value)) {
     if (value.length === 0) return null;
-    return value
-      .map((v) => (typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v)))
-      .join(', ');
+    return escapeMarkdownInline(
+      value
+        .map((v) => (typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v)))
+        .join(', '),
+    );
   }
-  if (typeof value === 'object') return JSON.stringify(value);
-  return String(value);
+  if (typeof value === 'object') return escapeMarkdownInline(JSON.stringify(value));
+  return escapeMarkdownInline(String(value));
 }

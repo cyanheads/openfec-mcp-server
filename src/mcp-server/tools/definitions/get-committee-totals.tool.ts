@@ -15,6 +15,7 @@ import {
   normalizeCommitteeType,
   validateStateCode,
 } from './utils/code-validators.js';
+import { toEvenCycle } from './utils/election-cycle.js';
 import {
   buildSearchCriteria,
   describeExhaustedPosition,
@@ -24,6 +25,7 @@ import {
   formatEmptyResult,
   formatExhaustedResult,
   formatSearchCriteria,
+  headerText,
   PaginationSchema,
   renderRecord,
   SearchCriteriaSchema,
@@ -32,6 +34,26 @@ import {
 } from './utils/format-helpers.js';
 import { validateCommitteeId } from './utils/id-validators.js';
 import { validateRange } from './utils/range-validators.js';
+
+/** Fields a totals row's header shows, left out of its field lines. */
+const HEADER_KEYS: ReadonlySet<string> = new Set([
+  'committee_name',
+  'committee_id',
+  'cycle',
+  'receipts',
+]);
+
+/**
+ * A totals row's header, `**NAME** (ID) · cycle 2024 — $N raised`, every
+ * upstream value encoded for one line.
+ */
+function totalsRowHeader(row: Record<string, unknown>): string {
+  const id = str(row, 'committee_id');
+  const name = str(row, 'committee_name') || id || 'Unknown committee';
+  const idSuffix = id && name !== id ? ` (${headerText(id)})` : '';
+  const cycle = row.cycle == null ? '' : ` · cycle ${headerText(String(row.cycle))}`;
+  return `**${headerText(name)}**${idSuffix}${cycle} — ${fmt$(row.receipts)} raised`;
+}
 
 const modes = ['single', 'by_entity_type'] as const;
 
@@ -144,7 +166,7 @@ export const getCommitteeTotals = tool('openfec_get_committee_totals', {
       .number()
       .optional()
       .describe(
-        'Two-year election cycle (e.g., 2024). Even years only. Omit in single mode to get every cycle the committee has filed.',
+        'Two-year election cycle (e.g., 2024); an odd year maps to the even cycle that contains it. Omit in single mode to get every cycle the committee has filed.',
       ),
     committee_state: z
       .string()
@@ -237,13 +259,15 @@ export const getCommitteeTotals = tool('openfec_get_committee_totals', {
       .string()
       .optional()
       .describe(
-        'Guidance when the response carries no totals or only some of them: how to broaden a search that matched nothing, which requested position ran out when totals did match, or which cycles filed under another committee type could not be read.',
+        'Guidance when the response needs context: which even cycle an odd cycle input mapped to, how to broaden a search that matched nothing, which requested position ran out when totals did match, or which cycles filed under another committee type could not be read.',
       ),
   },
 
   async handler(input, ctx) {
     const fec = getOpenFecService();
     const mode = input.mode;
+    /** Upstream answers an odd cycle with a 404 or no rows, so every read uses the even cycle containing it. */
+    const { cycle, notice: cycleNotice } = toEvenCycle(input.cycle);
 
     if (input.committee_id) validateCommitteeId(input.committee_id);
 
@@ -275,10 +299,7 @@ export const getCommitteeTotals = tool('openfec_get_committee_totals', {
       const params: FecParams = { page: input.page, per_page: input.per_page };
       if (input.sort) params.sort = input.sort;
 
-      ctx.log.info('Fetching committee totals', {
-        committee_id: input.committee_id,
-        cycle: input.cycle,
-      });
+      ctx.log.info('Fetching committee totals', { committee_id: input.committee_id, cycle });
       /**
        * A cycle selects the one totals table its history row names. Without
        * one OpenFEC reads only the table of the committee's newest type, so
@@ -286,14 +307,10 @@ export const getCommitteeTotals = tool('openfec_get_committee_totals', {
        * any earlier type.
        */
       const { totals: result, coverage } =
-        input.cycle === undefined
+        cycle === undefined
           ? await fec.getCommitteeTotalsAllCycles(input.committee_id, params, ctx)
           : {
-              totals: await fec.getCommitteeTotals(
-                input.committee_id,
-                { ...params, cycle: input.cycle },
-                ctx,
-              ),
+              totals: await fec.getCommitteeTotals(input.committee_id, { ...params, cycle }, ctx),
               coverage: { kind: 'complete' } as const,
             };
 
@@ -311,22 +328,23 @@ export const getCommitteeTotals = tool('openfec_get_committee_totals', {
       if (result.results.length === 0 && !exhausted) {
         throw ctx.fail(
           'committee_totals_not_found',
-          input.cycle === undefined
+          cycle === undefined
             ? `Committee ${input.committee_id} has no financial totals on file.`
-            : `Committee ${input.committee_id} has no financial totals for cycle ${input.cycle}.`,
+            : `Committee ${input.committee_id} has no financial totals for cycle ${cycle}.${cycleNotice ? ` ${cycleNotice}` : ''}`,
           {
             committee_id: input.committee_id,
-            ...(input.cycle === undefined ? {} : { cycle: input.cycle }),
+            ...(cycle === undefined ? {} : { cycle }),
           },
         );
       }
 
       ctx.enrich.total(result.pagination.count);
       const notice = [
+        cycleNotice,
         exhausted ? describeExhaustedPosition(exhausted) : undefined,
         describeCoverage(coverage),
       ]
-        .filter((line) => line !== undefined)
+        .filter(Boolean)
         .join(' ');
       if (notice) ctx.enrich.notice(notice);
 
@@ -334,7 +352,7 @@ export const getCommitteeTotals = tool('openfec_get_committee_totals', {
         results: result.results,
         mode,
         pagination: toPagination(result.pagination),
-        search_criteria: buildSearchCriteria(input),
+        search_criteria: buildSearchCriteria({ ...input, cycle }),
       };
     }
 
@@ -376,7 +394,7 @@ export const getCommitteeTotals = tool('openfec_get_committee_totals', {
 
     const params: FecParams = { page: input.page, per_page: input.per_page };
     if (input.committee_id) params.committee_id = input.committee_id;
-    if (input.cycle !== undefined) params.cycle = input.cycle;
+    if (cycle !== undefined) params.cycle = cycle;
     if (input.committee_state) params.committee_state = input.committee_state;
     if (committeeType) params.committee_type = committeeType;
     if (committeeDesignation) params.committee_designation = committeeDesignation;
@@ -389,19 +407,22 @@ export const getCommitteeTotals = tool('openfec_get_committee_totals', {
 
     ctx.log.info('Searching committee totals by entity type', {
       entity_type: input.entity_type,
-      cycle: input.cycle,
+      cycle,
     });
     const result = await fec.getCommitteeTotalsByEntityType(input.entity_type, params, ctx);
 
     ctx.enrich.total(result.pagination.count);
+    /** `notice` is last-wins, so every sentence this page earns goes out in one call. */
+    const notices = cycleNotice ? [cycleNotice] : [];
     const groupExhausted = exhaustedPage(result.pagination, result.results.length);
     if (groupExhausted) {
-      ctx.enrich.notice(describeExhaustedPosition(groupExhausted));
+      notices.push(describeExhaustedPosition(groupExhausted));
     } else if (result.results.length === 0) {
-      ctx.enrich.notice(
+      notices.push(
         'No committee totals matched. Try a different cycle, lower the receipts or disbursements threshold, or widen the entity_type — house-senate holds both chambers, and party is separate from pac-party.',
       );
     }
+    if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
 
     return {
       results: result.results,
@@ -409,6 +430,7 @@ export const getCommitteeTotals = tool('openfec_get_committee_totals', {
       pagination: toPagination(result.pagination),
       search_criteria: buildSearchCriteria({
         ...input,
+        cycle,
         committee_type: committeeType,
         committee_designation: committeeDesignation,
       }),
@@ -428,16 +450,11 @@ export const getCommitteeTotals = tool('openfec_get_committee_totals', {
       );
     }
 
-    const headerKeys = new Set(['committee_name', 'committee_id', 'cycle', 'receipts']);
     const lines: string[] = [`**Mode:** ${result.mode}`];
 
     for (const row of result.results) {
-      const id = str(row, 'committee_id');
-      const name = str(row, 'committee_name') || id || 'Unknown committee';
-      const idSuffix = id && name !== id ? ` (${id})` : '';
-      const cycle = row.cycle == null ? '' : ` · cycle ${String(row.cycle)}`;
-      const header = `**${name}**${idSuffix}${cycle} — ${fmt$(row.receipts)} raised`;
-      const fields = renderRecord(row, headerKeys);
+      const header = totalsRowHeader(row);
+      const fields = renderRecord(row, HEADER_KEYS);
       lines.push(fields ? `${header}\n${fields}` : header);
     }
 

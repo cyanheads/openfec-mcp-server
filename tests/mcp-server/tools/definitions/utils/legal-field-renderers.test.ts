@@ -7,6 +7,7 @@
  * @module tests/mcp-server/tools/definitions/utils/legal-field-renderers.test
  */
 
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { renderRecord } from '@/mcp-server/tools/definitions/utils/format-helpers.js';
 import {
@@ -14,6 +15,7 @@ import {
   legalDocumentTitle,
   resolveLegalLinks,
 } from '@/mcp-server/tools/definitions/utils/legal-field-renderers.js';
+import { asParsed, HOSTILE_TEXT, MULTI_LINE_TEXT, readBack } from '../markdown-readback.js';
 
 /** Render one field of a record the way the legal tools do. */
 const field = (key: string, value: unknown): string =>
@@ -85,7 +87,7 @@ describe('archived subject tree', () => {
   it('falls back to the generic rendering when a node deep in the tree is malformed', () => {
     const tree = [{ text: 'Contributions', children: [{ children: [{ text: 'x' }] }] }];
     expect(field('subject', tree)).toBe(
-      '  subject: {"text":"Contributions","children":[{"children":[{"text":"x"}]}]}',
+      '  subject: {"text":"Contributions","children":\\[{"children":\\[{"text":"x"}\\]}\\]}',
     );
   });
 });
@@ -153,7 +155,7 @@ describe('citations', () => {
 
   it('falls back when an archived citation object carries an unknown group', () => {
     expect(field('citations', { regulations: [], treaties: [{ text: 'x' }] })).toBe(
-      '  citations: {"regulations":[],"treaties":[{"text":"x"}]}',
+      '  citations: {"regulations":\\[\\],"treaties":\\[{"text":"x"}\\]}',
     );
   });
 
@@ -244,7 +246,7 @@ describe('commission_votes', () => {
         },
       ]),
     ).toBe(
-      '  commission_votes:\n  - 2025-04-29T00:00:00 — The Commission decided by a vote of 4-0 to take the following actions in MUR 8309:\n\n    1. Accept the signed Conciliation Agreement, as recommended in the Memorandum to the Commission dated April 3, 2025.\n  - 2024-08-27T00:00:00 — The Commission failed by a vote of 3-3 to:\n\n    a. Open a MUR.\n\n    b. Find reason to believe that Oklahoma Leadership Council and John Elliott in his official capacity as treasurer violated 52 U.S.C. § 30104\n',
+      '  commission_votes:\n  - 2025-04-29T00:00:00 — The Commission decided by a vote of 4-0 to take the following actions in MUR 8309:\\\n    \\\n    1\\. Accept the signed Conciliation Agreement, as recommended in the Memorandum to the Commission dated April 3, 2025.\n  - 2024-08-27T00:00:00 — The Commission failed by a vote of 3-3 to:\\\n    \\\n    a. Open a MUR.\\\n    \\\n    b. Find reason to believe that Oklahoma Leadership Council and John Elliott in his official capacity as treasurer violated 52 U.S.C. § 30104\n',
     );
   });
 
@@ -254,7 +256,7 @@ describe('commission_votes', () => {
         { vote_date: '2024-05-14T00:00:00', action: 'The Commission voted to:\n\na. Open a MUR' },
       ]),
     ).toBe(
-      '  commission_votes:\n  - 2024-05-14T00:00:00 — The Commission voted to:\n\n    a. Open a MUR\n',
+      '  commission_votes:\n  - 2024-05-14T00:00:00 — The Commission voted to:\\\n    \\\n    a. Open a MUR\n',
     );
   });
 
@@ -270,7 +272,7 @@ describe('commission_votes', () => {
         { vote_date: '2024-05-14T00:00:00', action: 'a\rb' },
       ]),
     ).toBe(
-      '  commission_votes:\n  - 2024-05-14T00:00:00 — The Commission failed by a vote of 3-3 to:\n\n    Refer to the matter to the Office of Alternative Dispute Resolution.\n\n\n  - 2024-05-14T00:00:00 — a\n    b\n',
+      '  commission_votes:\n  - 2024-05-14T00:00:00 — The Commission failed by a vote of 3-3 to:\\\n    \\\n    Refer to the matter to the Office of Alternative Dispute Resolution.\\\n    &#10;\n  - 2024-05-14T00:00:00 — a\\\n    b\n',
     );
   });
 });
@@ -281,11 +283,13 @@ describe('highlights', () => {
   });
 
   it('indents a snippet line break under its own list item', () => {
-    expect(field('highlights', ['a\nb', 'c'])).toBe('  highlights:\n  - a\n    b\n  - c\n');
+    expect(field('highlights', ['a\nb', 'c'])).toBe('  highlights:\n  - a\\\n    b\n  - c\n');
   });
 
-  it('keeps a snippet blank line as a blank line inside its list item', () => {
-    expect(field('highlights', ['a\n\nb', 'c'])).toBe('  highlights:\n  - a\n\n    b\n  - c\n');
+  it('keeps a snippet blank line inside its list item as a second hard break', () => {
+    expect(field('highlights', ['a\n\nb', 'c'])).toBe(
+      '  highlights:\n  - a\\\n    \\\n    b\n  - c\n',
+    );
   });
 
   it('keeps a single snippet without a line break on the key line', () => {
@@ -460,5 +464,209 @@ describe('fallback and title', () => {
       'MONDALE DELEGATE COMMITTEES',
     );
     expect(legalDocumentTitle({ no: '1' })).toBe('');
+  });
+});
+
+/**
+ * Every renderer writes upstream text into `content[]`, which must read back
+ * under a CommonMark parse as the value `structuredContent` carries: no
+ * emphasis, link, raw HTML, or block the text merely resembles, and no entity
+ * a separator completes.
+ */
+describe('content[] read-back', () => {
+  /** The highlights the live searches for "href" and "gmail.com" returned, as the search tool keeps them. */
+  const REPRO = JSON.parse(
+    readFileSync(
+      new URL('../../../../fixtures/legal-markup-highlights.json', import.meta.url),
+      'utf8',
+    ),
+  ) as Record<'href' | 'gmail', Array<Record<string, unknown>>>;
+  const highlightsOf = (no: string): string[] =>
+    [...REPRO.href, ...REPRO.gmail].find((r) => r.no === no)?.highlights as string[];
+
+  /** The visible lines of one rendered field. */
+  const lines = (key: string, value: unknown) => readBack(field(key, value));
+
+  it('reads participants and entities back, a name ending in a reference kept apart from the next', () => {
+    const parsed = lines('participants', [
+      { name: 'R&amp', role: '<b>Primary</b> *Respondent*' },
+      { name: 'S&copy' },
+      { name: '[Crate], _Bradley_' },
+    ]);
+    expect(parsed.lines).toEqual([
+      'participants: R&amp (<b>Primary</b> *Respondent*); S&copy; [Crate], _Bradley_',
+    ]);
+    expect(parsed.html).toEqual([]);
+
+    expect(
+      lines('entities', [{ name: '<i>X</i> &#38', role: 'R&amp', type: '`T`' }, { name: 'Y' }])
+        .lines,
+    ).toEqual(['entities: <i>X</i> &#38 (R&amp, `T`); Y']);
+  });
+
+  it('reads subjects and archived subject paths back, separators completing no reference', () => {
+    expect(lines('subjects', [{ subject: 'x&amp' }, { subject: '*y*' }]).lines).toEqual([
+      'subjects: x&amp; *y*',
+    ]);
+    const parsed = lines('subject', [
+      { text: 'A&amp', children: [{ text: '<i>B</i>' }, { text: 'C &#x41' }] },
+      { text: '# D' },
+    ]);
+    expect(parsed.lines).toEqual(['subject: A&amp > <i>B</i>; A&amp > C &#x41; # D']);
+    expect(parsed.html).toEqual([]);
+  });
+
+  it('escapes a citation label once, linked or not', () => {
+    const parsed = lines('citations', [
+      { type: 'regulation', title: '11', text: '100.26 &amp', url: null },
+      {
+        type: 'statute',
+        title: 52,
+        text: '30104(g) *[a]*',
+        url: 'https://www.govinfo.gov/link/uscode/52/30104',
+      },
+    ]);
+    expect(parsed.lines).toEqual(['citations: 11 CFR 100.26 &amp; 52 U.S.C. 30104(g) *[a]*']);
+    expect(parsed.links).toEqual([
+      { text: '52 U.S.C. 30104(g) *[a]*', href: 'https://www.govinfo.gov/link/uscode/52/30104' },
+    ]);
+
+    const archived = lines('citations', {
+      regulations: [{ text: '11 C.F.R. <110.1>', url: 'ftp://not-a-web-url' }],
+      us_code: [{ text: '2 U.S.C. *441a*_' }],
+    });
+    expect(archived.lines).toEqual([
+      'citations: 11 C.F.R. <110.1> (ftp://not-a-web-url); 2 U.S.C. *441a*_',
+    ]);
+    expect(archived.links).toEqual([]);
+    expect(archived.html).toEqual([]);
+  });
+
+  it('reads advisory-opinion citation lists and AO references back', () => {
+    expect(
+      lines('regulatory_citations', [
+        { title: 11, part: '1*', section: '_2' },
+        { title: '11', part: 100, section: 5 },
+      ]).lines,
+    ).toEqual(['regulatory_citations: 11 CFR 1*._2; 11 CFR 100.5']);
+    expect(lines('statutory_citations', [{ title: 52, section: '30101 [x]' }]).lines).toEqual([
+      'statutory_citations: 52 U.S.C. 30101 [x]',
+    ]);
+    expect(
+      lines('ao_citations', [{ no: '2000-25', name: 'Minnesota *House* &amp' }, { no: '1999-1' }])
+        .lines,
+    ).toEqual(['ao_citations: AO 2000-25 (Minnesota *House* &amp); AO 1999-1']);
+  });
+
+  it('keeps a commission vote whose action spans lines inside its own list item, the next field after the list', () => {
+    const action =
+      'The Commission voted to:\r\n\r\n1. Accept <b>the</b> agreement.\n\n# Close *the* file.\n\n';
+    const parsed = readBack(
+      renderRecord(
+        {
+          commission_votes: [
+            { vote_date: '2025-04-29T00:00:00', action },
+            { vote_date: null, action: '- Approve.', commissioner_name: '_W_', vote_type: 'A&amp' },
+          ],
+          name: 'next',
+        },
+        undefined,
+        LEGAL_FIELD_RENDERERS,
+      ),
+    );
+    expect(
+      parsed.blocks.map(({ type, listDepth, lines: l }) => ({ type, listDepth, lines: l })),
+    ).toEqual([
+      { type: 'paragraph', listDepth: 0, lines: ['commission_votes:'] },
+      { type: 'paragraph', listDepth: 1, lines: [`2025-04-29T00:00:00 — ${asParsed(action)}`] },
+      { type: 'paragraph', listDepth: 1, lines: ['(undated) — _W_ (A&amp) — - Approve.'] },
+      { type: 'paragraph', listDepth: 0, lines: ['name: next'] },
+    ]);
+    expect(parsed.html).toEqual([]);
+  });
+
+  it.each([
+    ['AO 1998-22', '1998-22'],
+    ['MUR 6658', '6658'],
+  ])('reads %s highlights back as list items exactly, with no HTML token', (_label, no) => {
+    const highlights = highlightsOf(no);
+    const parsed = lines('highlights', highlights);
+    expect(parsed.html).toEqual([]);
+    const snippets = highlights.length > 1 ? parsed.blocks.filter((b) => b.listDepth === 1) : [];
+    if (highlights.length > 1) {
+      expect(snippets.map((b) => b.lines)).toEqual(highlights.map((h) => [asParsed(h)]));
+    } else {
+      expect(parsed.lines).toEqual([`highlights: ${asParsed(highlights[0]!)}`]);
+    }
+  });
+
+  it("reads MUR 8272's address back with its brackets, not as a link", () => {
+    const [highlight] = highlightsOf('8272');
+    expect(highlight).toContain('<stephanie@terrisa2024.com>');
+    const parsed = lines('highlights', [highlight]);
+    expect(parsed.lines).toEqual([`highlights: ${highlight}`]);
+    expect(parsed.links).toEqual([]);
+  });
+
+  it('reads a snippet that spans lines back inside its own list item', () => {
+    const parsed = lines('highlights', [MULTI_LINE_TEXT, '*b*']);
+    expect(parsed.blocks.filter((b) => b.listDepth === 1).map((b) => b.lines)).toEqual([
+      [asParsed(MULTI_LINE_TEXT)],
+      ['*b*'],
+    ]);
+  });
+
+  it.each(HOSTILE_TEXT)('reads a one-line highlight back on its key line: %j', (value) => {
+    expect(lines('highlights', [value]).lines).toEqual([`highlights: ${value}`]);
+  });
+
+  /**
+   * Closing an entry against the `; ` after it scans back to the entry's last
+   * `&` and tests a bounded reference there, so its cost — with the encoding
+   * it follows — grows linearly in the entry. Timed in thread CPU, least of
+   * several runs, the baseline re-timed beside each doubled size.
+   */
+  describe('separator closing time', { timeout: 0 }, () => {
+    const cpuMs = () => {
+      const { user, system } = process.threadCpuUsage();
+      return (user + system) / 1000;
+    };
+    const join = (subject: string) =>
+      LEGAL_FIELD_RENDERERS.subjects!([{ subject }, { subject: 'x' }]);
+    /** Least CPU milliseconds per call over five runs of `calls` calls. */
+    const perCall = (input: string, calls: number) => {
+      let best = Number.POSITIVE_INFINITY;
+      for (let run = 0; run < 5; run++) {
+        const start = cpuMs();
+        for (let i = 0; i < calls; i++) join(input);
+        best = Math.min(best, (cpuMs() - start) / calls);
+      }
+      return best;
+    };
+
+    it.each([
+      ['an open reference over a long run', (n: number) => `&#${'1'.repeat(n)}`],
+      ['many references', (n: number) => '&a'.repeat(n / 2)],
+      ['one long line, then a break', (n: number) => `${'§1 x'.repeat(n / 4)}\ny`],
+      ['breaks throughout', (n: number) => '  \r\n'.repeat(n / 4)],
+    ] as const)('%s', (_shape, make) => {
+      let growth = Number.POSITIVE_INFINITY;
+      for (let n = 10_000; n <= 320_000; n *= 2) {
+        const base = perCall(make(5_000), 32);
+        const size = perCall(make(n), Math.max(1, (32 * 5_000) / n));
+        expect(size).toBeLessThan(2 * (n / 5_000));
+        if (n === 320_000) growth = size / Math.max(base, 0.001);
+      }
+      expect(growth).toBeLessThan(256);
+    });
+  });
+
+  it('labels a web link by its path segment, escaped once, and reads a non-web url back as text', () => {
+    const url = 'https://www.fec.gov/files/legal/murs/1/a*b_[c].pdf';
+    expect(lines('url', url).links).toEqual([{ text: 'a*b_[c].pdf', href: url }]);
+    const script = lines('url', 'javascript:alert(<b>1</b>)');
+    expect(script.lines).toEqual(['url: javascript:alert(<b>1</b>)']);
+    expect(script.links).toEqual([]);
+    expect(script.html).toEqual([]);
   });
 });

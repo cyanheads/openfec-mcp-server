@@ -6,6 +6,7 @@
 
 import { resource, z } from '@cyanheads/mcp-ts-core';
 import { validateStateCode } from '@/mcp-server/tools/definitions/utils/code-validators.js';
+import { toEvenCycleText } from '@/mcp-server/tools/definitions/utils/election-cycle.js';
 import { getOpenFecService } from '@/services/openfec/openfec-service.js';
 import type { FecParams } from '@/services/openfec/types.js';
 
@@ -14,7 +15,7 @@ type OfficeCode = keyof typeof OFFICE_API_FORM;
 
 /** Same guidance `openfec_lookup_elections` gives when a race search matches nothing. */
 const EMPTY_RESULT_NOTICE =
-  'No election races matched. Verify the cycle is an even year, the state code is correct for senate/house races, and the district exists for the given state.';
+  'No election races matched. Verify the state code is correct for senate/house races and the district exists for the given state.';
 
 /** Shared handler logic for all election resource URI variants. */
 async function fetchElection(
@@ -22,9 +23,11 @@ async function fetchElection(
   ctx: Parameters<Parameters<typeof resource>[1]['handler']>[1],
 ) {
   if (params.state) validateStateCode('state', params.state);
+  /** A plain odd year maps; anything else goes upstream as given. */
+  const { cycle, notice: cycleNotice } = toEvenCycleText(params.cycle);
   const fec = getOpenFecService();
   const apiParams: FecParams = {
-    cycle: params.cycle,
+    cycle,
     office: OFFICE_API_FORM[params.office],
     election_full: true,
   };
@@ -34,7 +37,7 @@ async function fetchElection(
   const result = await fec.searchElections(apiParams, ctx);
 
   ctx.log.info('Election resource fetched', {
-    cycle: params.cycle,
+    cycle,
     office: params.office,
     state: params.state,
     district: params.district,
@@ -42,8 +45,8 @@ async function fetchElection(
 
   /**
    * An empty list is indistinguishable from a race nobody entered unless it
-   * says why it may be empty — an odd cycle, a wrong state code, or a district
-   * the state does not have. The URI carries no page argument, so a race with
+   * says why it may be empty — a wrong state code or a district the state
+   * does not have. The URI carries no page argument, so a race with
    * more candidates than one upstream page always truncates here; return the
    * pagination block and name the tool that can walk the remaining pages
    * rather than hiding the gap.
@@ -58,12 +61,13 @@ async function fetchElection(
         : {};
 
   return {
-    cycle: params.cycle,
+    cycle,
     office: params.office,
     state: params.state,
     district: params.district,
     candidates: result.results,
     pagination: result.pagination,
+    ...(cycleNotice ? { cycle_notice: cycleNotice } : {}),
     ...notice,
   };
 }
@@ -72,10 +76,14 @@ async function fetchElection(
 export const electionResource = resource('openfec://election/{cycle}/{office}', {
   name: 'FEC Election Race',
   description:
-    'Fetch a presidential election race with candidate financial totals. For senate races use openfec://election/{cycle}/S/{state}. For house races use openfec://election/{cycle}/H/{state}/{district}.',
+    'Fetch a presidential election race with candidate financial totals. For senate races use openfec://election/{cycle}/S/{state}. For house races use openfec://election/{cycle}/H/{state}/{district}, or openfec://election/{cycle}/H/{state} for an at-large state.',
   mimeType: 'application/json',
   params: z.object({
-    cycle: z.string().describe('Election cycle year (e.g., 2024)'),
+    cycle: z
+      .string()
+      .describe(
+        'Election cycle year (e.g., 2024); an odd year maps to the even cycle that contains it',
+      ),
     office: z
       .enum(['P'], {
         error:
@@ -93,7 +101,11 @@ export const electionStateResource = resource('openfec://election/{cycle}/{offic
     'Fetch a senate race, or the at-large house race of a state or territory with one seat (e.g., WY, AK, DC), with candidate financial totals. A house race here is read as district 00, the district OpenFEC files at-large seats under.',
   mimeType: 'application/json',
   params: z.object({
-    cycle: z.string().describe('Election cycle year (e.g., 2024)'),
+    cycle: z
+      .string()
+      .describe(
+        'Election cycle year (e.g., 2024); an odd year maps to the even cycle that contains it',
+      ),
     office: z
       .enum(['S', 'H'], {
         error:
@@ -115,7 +127,11 @@ export const electionDistrictResource = resource(
     description: 'Fetch a house election race with candidate financial totals.',
     mimeType: 'application/json',
     params: z.object({
-      cycle: z.string().describe('Election cycle year (e.g., 2024)'),
+      cycle: z
+        .string()
+        .describe(
+          'Election cycle year (e.g., 2024); an odd year maps to the even cycle that contains it',
+        ),
       office: z
         .enum(['H'], {
           error:

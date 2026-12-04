@@ -12,7 +12,7 @@ import { getOpenFecService } from '@/services/openfec/openfec-service.js';
 export const candidateResource = resource('openfec://candidate/{candidate_id}', {
   name: 'FEC Candidate Profile',
   description:
-    "Fetch a federal candidate profile with current financial totals and principal_committees. principal_committees lists committees by their current designation, with no cycle — it can include past campaigns' committees and miss one since redesignated. For a given cycle's principal committee, use openfec_lookup_elections (mode: search) and read candidate_pcc_id. Candidate IDs start with H (House), S (Senate), or P (President) followed by exactly eight letters or digits.",
+    "Fetch a federal candidate profile with financial totals and principal_committees. The totals are the candidate's latest election, covering its full election period — six years for a Senate candidate, four for a presidential one, two for a House one — between coverage_start_date and coverage_end_date, and election_full: true marks them; for one two-year cycle, use openfec_search_candidates with election_full: false. principal_committees lists committees by their current designation, with no cycle — it can include past campaigns' committees and miss one since redesignated. For a given cycle's principal committee, use openfec_lookup_elections (mode: search) and read candidate_pcc_id. Candidate IDs start with H (House), S (Senate), or P (President) followed by exactly eight letters or digits.",
   mimeType: 'application/json',
   params: z.object({
     candidate_id: z
@@ -36,9 +36,10 @@ export const candidateResource = resource('openfec://candidate/{candidate_id}', 
     validateCandidateId(params.candidate_id);
 
     const fec = getOpenFecService();
+    /** OpenFEC's own default, sent so the label below names what was read. */
     const [candidateResult, totalsResult, committeesResult] = await Promise.all([
       fec.getCandidate(params.candidate_id, ctx),
-      fec.getCandidateTotals({ candidate_id: params.candidate_id }, ctx),
+      fec.getCandidateTotals({ candidate_id: params.candidate_id, election_full: true }, ctx),
       fec.getCandidateCommittees(params.candidate_id, { designation: 'P' }, ctx),
     ]);
 
@@ -53,6 +54,11 @@ export const candidateResource = resource('openfec://candidate/{candidate_id}', 
     const principal_committees = committeesResult.results;
 
     ctx.log.info('Candidate resource fetched', { candidate_id: params.candidate_id });
-    return { ...candidate, ...(totals ?? {}), principal_committees };
+    /** The totals stay top-level beside the label; nesting them would move fields callers read. */
+    return {
+      ...candidate,
+      ...(totals ? { ...totals, election_full: true } : {}),
+      principal_committees,
+    };
   },
 });

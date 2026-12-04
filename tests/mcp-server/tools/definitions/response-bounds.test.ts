@@ -1103,6 +1103,7 @@ describe('candidate totals across every cycle', () => {
       expect(call.searchParams.get('page')).toBe('1');
       expect(call.searchParams.get('per_page')).toBe('100');
       expect(call.searchParams.get('sort')).toBe('candidate_id');
+      expect(call.searchParams.get('election_full')).toBe('true');
     }
 
     const totals = sc(result).totals as Row[];
@@ -1113,7 +1114,10 @@ describe('candidate totals across every cycle', () => {
     expect(sc(result)).not.toHaveProperty('missing_totals');
     expect(sc(result).notice).toBeUndefined();
     const rendered = text(result);
-    expect(rendered.split('— Financial Totals (cycle 2014) —')).toHaveLength(ids.length + 1);
+    /** These rows carry no is_election or coverage dates, so the header says so. */
+    expect(
+      rendered.split('— Financial Totals (cycle 2014, period unknown: unknown – unknown) —'),
+    ).toHaveLength(ids.length + 1);
     expect(rendered).not.toContain('not retrieved');
   });
 });

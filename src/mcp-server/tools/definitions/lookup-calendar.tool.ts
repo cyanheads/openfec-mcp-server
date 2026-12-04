@@ -17,12 +17,22 @@ import {
   formatEmptyResult,
   formatExhaustedResult,
   formatSearchCriteria,
+  headerText,
   PaginationSchema,
   renderRecord,
   SearchCriteriaSchema,
   toPagination,
 } from './utils/format-helpers.js';
 import { validateRange } from './utils/range-validators.js';
+
+/** The field an entry's header shows, left out of its field lines. */
+const HEADER_KEYS: ReadonlySet<string> = new Set(['summary']);
+
+/** An entry's header: its summary, report type, or election type, bold and encoded for one line. */
+function entryHeader(entry: Record<string, unknown>): string {
+  const summary = String(entry.summary ?? entry.report_type ?? entry.election_type_full ?? 'Event');
+  return `**${headerText(summary)}**`;
+}
 
 /**
  * Inputs each mode forwards upstream. A mode reads its own FEC dataset, so an
@@ -300,9 +310,8 @@ export const lookupCalendar = tool('openfec_lookup_calendar', {
     const lines = [
       `**Mode:** ${result.mode}`,
       ...result.results.map((r) => {
-        const summary = String(r.summary ?? r.report_type ?? r.election_type_full ?? 'Event');
-        const header = `**${summary}**`;
-        const fields = renderRecord(r, new Set(['summary']));
+        const header = entryHeader(r);
+        const fields = renderRecord(r, HEADER_KEYS);
         return fields ? `${header}\n${fields}` : header;
       }),
     ];

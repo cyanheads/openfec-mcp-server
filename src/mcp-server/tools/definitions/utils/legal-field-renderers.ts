@@ -8,11 +8,13 @@
  * instead of inline JSON; and the CommonMark list item those renderers and the
  * detail tool's array sections lay each entry out as. Every renderer checks
  * the whole value against the shape it knows and declines (null) anything
- * else, leaving that value on the generic rendering.
+ * else, leaving that value on the generic rendering. A renderer's output is
+ * Markdown: each upstream string in it is encoded once, at the entry it
+ * belongs to, so it reads back under a CommonMark parse as written.
  * @module src/mcp-server/tools/definitions/utils/legal-field-renderers
  */
 
-import { isRecord, markdownLink } from '@cyanheads/mcp-ts-core/utils';
+import { escapeMarkdownInline, isRecord, markdownLink } from '@cyanheads/mcp-ts-core/utils';
 import type { LegalDocType } from '@/services/openfec/types.js';
 import type { RecordFieldRenderer } from './format-helpers.js';
 
@@ -88,8 +90,34 @@ function renderEntries(
   return rendered;
 }
 
-/** Short entries on one line, separated so names that carry commas stay distinct. */
-const inline = (entries: string[] | null): string | null => entries?.join('; ') ?? null;
+/**
+ * An `&` that opens a reference whose closing `;` is missing, at the end of an
+ * encoded entry — `escapeMarkdownInline` leaves `R&amp` as written, since
+ * nothing follows it. Sticky: tested at the entry's last `&`.
+ */
+const OPEN_REFERENCE = /&(?:#[xX][0-9a-fA-F]{1,6}|#[0-9]{1,7}|[A-Za-z][A-Za-z0-9]{1,31})$/y;
+
+/**
+ * An encoded entry ready for a `;` after it: an open reference it ends on has
+ * its `&` escaped, so the separator cannot complete it into an entity. A
+ * reference holds no `&`, so only the last one can open it.
+ */
+function closeReference(entry: string): string {
+  const at = entry.lastIndexOf('&');
+  if (at === -1) return entry;
+  OPEN_REFERENCE.lastIndex = at;
+  return OPEN_REFERENCE.test(entry) ? `${entry.slice(0, at)}\\${entry.slice(at)}` : entry;
+}
+
+/**
+ * Encoded entries joined with `; `, which keeps names that carry commas
+ * distinct. Each entry but the last is closed against the `;` that follows it.
+ */
+const joinEntries = (entries: readonly string[]): string =>
+  entries.map((entry, i) => (i < entries.length - 1 ? closeReference(entry) : entry)).join('; ');
+
+/** Short entries on one line. */
+const inline = (entries: string[] | null): string | null => (entries ? joinEntries(entries) : null);
 
 /** An entry's lines, split where CommonMark ends one: at CRLF, CR, or LF. */
 const linesOf = (entry: string): string[] => entry.split(/\r\n|\r|\n/);
@@ -113,11 +141,11 @@ export const listItem = (marker: string, entry: string): string => {
 };
 
 /**
- * Long entries: a lone one-line entry inline beside the key, anything else a
- * CommonMark list on the lines after it, one {@link listItem} per entry. The
- * marker is indented two spaces, so the list opens inside the record's run of
- * field lines. A closing blank line ends the list, so the field line that
- * follows is not read into the last item.
+ * Long entries, each already encoded Markdown: a lone one-line entry inline
+ * beside the key, anything else a CommonMark list on the lines after it, one
+ * {@link listItem} per entry. The marker is indented two spaces, so the list
+ * opens inside the record's run of field lines. A closing blank line ends the
+ * list, so the field line that follows is not read into the last item.
  */
 export const block = (entries: string[] | null): string | null => {
   if (!entries) return null;
@@ -126,9 +154,13 @@ export const block = (entries: string[] | null): string | null => {
   return `\n${entries.map((entry) => listItem('  - ', entry)).join('\n')}\n`;
 };
 
-/** A citation linked to its URL; one that is not http(s) stays visible beside the label as text. */
+/**
+ * A citation linked to its URL; one that is not http(s) stays visible beside
+ * the label as text. `label` is plain text, encoded here — by `markdownLink`
+ * when there is a URL.
+ */
 const withUrl = (label: string, url: unknown): string =>
-  isText(url) ? markdownLink(label, url) : label;
+  isText(url) ? markdownLink(label, url) : escapeMarkdownInline(label);
 
 /**
  * A `url` field as a Markdown link labeled by the last segment of its path —
@@ -149,7 +181,9 @@ const namedEntry =
   (entry: Entry): string | null => {
     if (!isText(entry.name)) return null;
     const detail = descriptors.map((key) => entry[key]).filter(isText);
-    return detail.length > 0 ? `${entry.name} (${detail.join(', ')})` : entry.name;
+    return escapeMarkdownInline(
+      detail.length > 0 ? `${entry.name} (${detail.join(', ')})` : entry.name,
+    );
   };
 
 /** Current-MUR and ADR disposition citation: `52 U.S.C. 30104(g)` / `11 CFR 100.26`, linked to its URL. */
@@ -183,19 +217,20 @@ const renderCitations: RecordFieldRenderer = (value) => {
     if (!entries) return null;
     rendered.push(...entries);
   }
-  return rendered.length > 0 ? rendered.join('; ') : null;
+  return rendered.length > 0 ? joinEntries(rendered) : null;
 };
 
 /**
  * Each leaf of an archived-MUR subject tree as its `>`-joined path from the
- * root, or null when any node lacks its text or holds malformed children.
+ * root, each node's text encoded, or null when any node lacks its text or
+ * holds malformed children.
  */
 function subjectPaths(nodes: unknown, ancestors: readonly string[]): string[] | null {
   if (!Array.isArray(nodes)) return null;
   const paths: string[] = [];
   for (const node of nodes) {
     if (!isRecord(node) || !isText(node.text)) return null;
-    const path = [...ancestors, node.text];
+    const path = [...ancestors, escapeMarkdownInline(node.text)];
     const { children } = node;
     if (children == null || (Array.isArray(children) && children.length === 0)) {
       paths.push(path.join(' > '));
@@ -208,7 +243,11 @@ function subjectPaths(nodes: unknown, ancestors: readonly string[]): string[] | 
   return paths;
 }
 
-/** One commission vote: date, commissioner and vote type when recorded, and the action. */
+/**
+ * One commission vote: date, commissioner and vote type when recorded, and the
+ * action, encoded as one line of text — an action that spans lines stays one
+ * entry through hard breaks.
+ */
 function commissionVote(entry: Entry): string | null {
   const { vote_date: date, action, commissioner_name: who, vote_type: how } = entry;
   const optionalText = (v: unknown) => v == null || typeof v === 'string';
@@ -217,7 +256,7 @@ function commissionVote(entry: Entry): string | null {
   const parts = [isText(date) ? date : undefined, voter, isText(action) ? action : undefined];
   if (!parts.some(Boolean)) return '(no date or action recorded)';
   if (!isText(date)) parts[0] = '(undated)';
-  return parts.filter(Boolean).join(' — ');
+  return escapeMarkdownInline(parts.filter(Boolean).join(' — '));
 }
 
 /**
@@ -229,22 +268,30 @@ export const LEGAL_FIELD_RENDERERS: Readonly<Record<string, RecordFieldRenderer>
   participants: (value) => inline(renderEntries(value, namedEntry('role'))),
   entities: (value) => inline(renderEntries(value, namedEntry('role', 'type'))),
   subjects: (value) =>
-    inline(renderEntries(value, (entry) => (isText(entry.subject) ? entry.subject : null))),
+    inline(
+      renderEntries(value, (entry) =>
+        isText(entry.subject) ? escapeMarkdownInline(entry.subject) : null,
+      ),
+    ),
   subject: (value) => {
     const paths = subjectPaths(value, []);
-    return paths && paths.length > 0 ? paths.join('; ') : null;
+    return paths && paths.length > 0 ? joinEntries(paths) : null;
   },
   citations: renderCitations,
   regulatory_citations: (value) =>
     inline(
       renderEntries(value, ({ title, part, section }) =>
-        isPart(title) && isPart(part) && isPart(section) ? `${title} CFR ${part}.${section}` : null,
+        isPart(title) && isPart(part) && isPart(section)
+          ? escapeMarkdownInline(`${title} CFR ${part}.${section}`)
+          : null,
       ),
     ),
   statutory_citations: (value) =>
     inline(
       renderEntries(value, ({ title, section }) =>
-        isPart(title) && isPart(section) ? `${title} U.S.C. ${section}` : null,
+        isPart(title) && isPart(section)
+          ? escapeMarkdownInline(`${title} U.S.C. ${section}`)
+          : null,
       ),
     ),
   ao_citations: (value) => inline(renderEntries(value, advisoryOpinionReference)),
@@ -256,14 +303,16 @@ export const LEGAL_FIELD_RENDERERS: Readonly<Record<string, RecordFieldRenderer>
     Array.isArray(value) &&
     value.length > 0 &&
     value.every((snippet) => typeof snippet === 'string')
-      ? block(value)
+      ? block(value.map((snippet) => escapeMarkdownInline(snippet)))
       : null,
 };
 
 /** `AO 2000-25 (Minnesota House DFL Caucus)`. */
 function advisoryOpinionReference(entry: Entry): string | null {
   if (!isText(entry.no)) return null;
-  return isText(entry.name) ? `AO ${entry.no} (${entry.name})` : `AO ${entry.no}`;
+  return escapeMarkdownInline(
+    isText(entry.name) ? `AO ${entry.no} (${entry.name})` : `AO ${entry.no}`,
+  );
 }
 
 /**

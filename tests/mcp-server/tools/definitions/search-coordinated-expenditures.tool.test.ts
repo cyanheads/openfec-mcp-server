@@ -42,6 +42,7 @@ vi.mock('@/services/openfec/openfec-service.js', async (importOriginal) => ({
 }));
 
 import { searchCoordinatedExpenditures } from '@/mcp-server/tools/definitions/search-coordinated-expenditures.tool.js';
+import { asParsed, HOSTILE_HEADER, readBack } from './markdown-readback.js';
 
 const PAGE = { page: 1, pages: 1, count: 0, per_page: 20 };
 
@@ -287,6 +288,25 @@ describe('searchCoordinatedExpenditures', () => {
   });
 
   describe('format', () => {
+    it('reads every upstream value in a row header back exactly, the date in full', () => {
+      const date = HOSTILE_HEADER.toUpperCase();
+      const blocks = searchCoordinatedExpenditures.format!({
+        results: [
+          { expenditure_amount: 9, candidate_name: HOSTILE_HEADER, expenditure_date: date },
+          { expenditure_amount: 26, candidate_id: HOSTILE_HEADER, memo_code: 'X' },
+        ],
+        pagination: { ...PAGE, count: 2 },
+        search_criteria: {},
+      });
+
+      const parsed = readBack(formatText(blocks));
+      const value = asParsed(HOSTILE_HEADER);
+      expect(parsed.blocks[0]?.lines).toEqual([`$9 for ${value} — ${date}`]);
+      expect(parsed.blocks[1]?.lines[0]).toBe(`$26 for ${value} · memo entry`);
+      expect(parsed.html).toEqual([]);
+      expect(parsed.links).toEqual([]);
+    });
+
     it('renders the amount, candidate, date, and remaining row fields', () => {
       const blocks = searchCoordinatedExpenditures.format!({
         results: [row()],
@@ -295,7 +315,7 @@ describe('searchCoordinatedExpenditures', () => {
       });
 
       const text = formatText(blocks);
-      expect(text).toContain('**$9,000,000 for TRUMP, DONALD J** — 2024-08-07');
+      expect(text).toContain('**$9,000,000 for TRUMP, DONALD J** — 2024-08-07T00:00:00\n');
       expect(text).toContain('payee_name: NATIONAL MEDIA RESEARCH');
       expect(text).toContain('expenditure_type_full: COORDINATED EXPENDITURE');
       expect(text).toContain('Page 1 of 1 · 1 total · 20 per page');
@@ -472,8 +492,8 @@ describe('searchCoordinatedExpenditures', () => {
       });
 
       const text = formatText(blocks);
-      expect(text).toContain('**$26 for TRUMP, DONALD J** — 2024-08-07 · memo entry\n');
-      expect(text).toContain('**$9,000,000 for TRUMP, DONALD J** — 2024-08-07\n');
+      expect(text).toContain('**$26 for TRUMP, DONALD J** — 2024-08-07T00:00:00 · memo entry\n');
+      expect(text).toContain('**$9,000,000 for TRUMP, DONALD J** — 2024-08-07T00:00:00\n');
     });
 
     it('describes memo_code on the row', () => {
@@ -481,6 +501,50 @@ describe('searchCoordinatedExpenditures', () => {
         searchCoordinatedExpenditures.output.shape.results.element.description ?? '';
       expect(description).toContain('memo_code "X"');
       expect(description).toContain('never add it to the other rows');
+    });
+  });
+
+  describe('odd cycle', () => {
+    const MAPPING =
+      'Cycle 2023 maps to 2024: FEC cycles are named for their even closing year, and 2024 covers January 2023 – December 2024.';
+
+    /** OpenFEC answers an odd cycle with no rows, which read as a party that spent nothing. */
+    it('searches the even cycle containing an odd year and leads the one notice with the mapping', async () => {
+      mockService.searchCoordinatedExpenditures.mockResolvedValueOnce({
+        pagination: { ...PAGE, count: 25 },
+        results: [memoRow(), row(), memoRow({ expenditure_amount: 31 })],
+      });
+
+      const result = await runToolContract(searchCoordinatedExpenditures, { cycle: 2023 });
+
+      expect(result.isError).toBeFalsy();
+      expect(mockService.searchCoordinatedExpenditures.mock.calls[0]![0]).toMatchObject({
+        cycle: 2024,
+      });
+      const structured = result.structuredContent as {
+        notice?: string;
+        search_criteria: Record<string, unknown>;
+      };
+      expect(structured.search_criteria).toMatchObject({ cycle: 2024 });
+      expect(structured.notice).toBe(`${MAPPING} ${MEMO_SENTENCE(2, 3)}`);
+      expect(wireText(result)).toContain(MAPPING);
+    });
+
+    it('searches an even cycle as sent, with no notice', async () => {
+      mockService.searchCoordinatedExpenditures.mockResolvedValueOnce({
+        pagination: { ...PAGE, count: 2 },
+        results: [row(), row()],
+      });
+
+      const result = await runToolContract(searchCoordinatedExpenditures, { cycle: 2024 });
+
+      expect(mockService.searchCoordinatedExpenditures.mock.calls[0]![0]).toMatchObject({
+        cycle: 2024,
+      });
+      const structured = result.structuredContent as Record<string, unknown>;
+      expect(structured.search_criteria).toMatchObject({ cycle: 2024 });
+      expect(structured).not.toHaveProperty('notice');
+      expect(wireText(result)).not.toContain('maps to');
     });
   });
 });

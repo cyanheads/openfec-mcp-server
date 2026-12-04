@@ -6,6 +6,7 @@
  */
 
 import { prompt, z } from '@cyanheads/mcp-ts-core';
+import { toEvenCycleText } from '@/mcp-server/tools/definitions/utils/election-cycle.js';
 
 export const campaignAnalysisPrompt = prompt('openfec_campaign_analysis', {
   description: `Structured analysis of a candidate's financial position — fundraising trajectory, burn rate, cash reserves, donor composition, and opponent comparison.`,
@@ -22,7 +23,9 @@ export const campaignAnalysisPrompt = prompt('openfec_campaign_analysis', {
       cycle: z
         .string()
         .optional()
-        .describe('Election cycle year (e.g., 2024). Defaults to current cycle.'),
+        .describe(
+          'Election cycle year (e.g., 2024); an odd year maps to the even cycle that contains it. Defaults to current cycle.',
+        ),
     })
     .refine((args) => Boolean(args.candidate_id || args.candidate_name), {
       message: 'Provide candidate_id or candidate_name to identify the candidate to analyze.',
@@ -34,9 +37,10 @@ export const campaignAnalysisPrompt = prompt('openfec_campaign_analysis', {
       : args.candidate_name
         ? `"${args.candidate_name}"`
         : 'the specified candidate';
-    const cycleNote = args.cycle ? ` for the ${args.cycle} cycle` : '';
-    const cycleRule = args.cycle
-      ? `\n\nPass cycle=${args.cycle} on every call that accepts it — itemized Schedule A/B/E queries fall back to the current cycle when it is omitted — and read search_criteria on each response to confirm the filters that were applied.`
+    const { cycle, notice } = toEvenCycleText(args.cycle);
+    const cycleNote = cycle ? ` for the ${cycle} cycle` : '';
+    const cycleRule = cycle
+      ? `\n\n${notice ? `${notice} ` : ''}Pass cycle=${cycle} on every call that accepts it — itemized Schedule A/B/E queries fall back to the current cycle when it is omitted — and read search_criteria on each response to confirm the filters that were applied.`
       : '';
 
     return [
@@ -51,6 +55,8 @@ Use openfec_search_candidates with include_totals=true to get:
 - Total receipts, disbursements, cash on hand, debt
 - Coverage period dates
 - The candidate record's office, state, and district — steps 2 and 5 need all three
+
+These totals cover the candidate's full election period — six years for a Senate candidate, four for a presidential one, two for a House one — unless you pass election_full: false for one two-year cycle; the committee totals in step 2 are per two-year cycle, so compare like periods. A full-period row exists only under one of the candidate's election years: when the cycle has none, the notice lists those years — pass one of them as cycle, or election_full: false for this cycle's own totals.
 
 ## 2. Find the Principal Committee
 Use openfec_lookup_elections (mode: search) to resolve the cycle's principal campaign committee, before any committee-financial call. It requires office and cycle, plus state for a Senate race and both state and district for a House race — take them from the candidate record in step 1. Find the candidate's row (a large race can span several pages) and use its candidate_pcc_id and candidate_pcc_name for the contribution and disbursement queries in steps 3 and 4. Do not treat openfec_search_committees' designation as that answer: it reflects each committee's current designation, so a principal committee since redesignated drops out of a designation=P filter. Use openfec_search_committees with the candidate_id only for related committees such as leadership PACs and joint fundraising committees.
@@ -76,7 +82,7 @@ Use openfec_lookup_elections to find all candidates in the race — the step 2 s
 
 ## 6. Outside Money Context
 Use openfec_search_expenditures with the candidate_id:
-- Total independent expenditure support vs. opposition: take the per-committee totals from mode: by_candidate (largest first, periodic reports only), and in the current cycle add the 24/48-hour notices (mode: itemized, is_notice: true) dated after each spender's last periodic report, which those totals do not include yet
+- Total independent expenditure support vs. opposition: take the per-committee totals from mode: by_candidate (largest first, periodic reports only), and in the current cycle add the 24/48-hour notices (mode: itemized, is_notice: true) dated after each spender's last periodic report, which those totals do not include yet. A by_candidate row with committee_id null is real spending by a spender with no committee record in the cycle: the notice gives its total and the election_full: false calls that name it
 - Key outside groups involved
 - Never sum an itemized page that mixes 24/48-hour notices with periodic-report rows: most notice spending is reported again on the next periodic report. Pass is_notice: false for report rows alone, and leave memo entries (memo_code "X") out of any sum
 

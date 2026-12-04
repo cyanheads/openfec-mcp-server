@@ -14,11 +14,13 @@ import {
   formatEmptyResult,
   formatExhaustedResult,
   formatSearchCriteria,
+  headerText,
   type RecordFieldRenderer,
   renderRecord,
   str,
   toPagination,
 } from '@/mcp-server/tools/definitions/utils/format-helpers.js';
+import { asParsed, HOSTILE_TEXT, MULTI_LINE_TEXT, readBack } from '../markdown-readback.js';
 
 /** A field renderer for one known shape — a plain record with a name — declining anything else. */
 const nameOf: RecordFieldRenderer = (value) =>
@@ -455,5 +457,139 @@ describe('renderRecord', () => {
     expect(renderRecord({ votes: [1] }, undefined, renderers)).toBe(
       '  votes:\n    - first\n    - second',
     );
+  });
+});
+
+/**
+ * `content[]` carries the values `structuredContent` does, so each upstream or
+ * caller string these helpers write must read back as itself under a
+ * CommonMark parse — never as emphasis, a link, raw HTML, or a block.
+ */
+describe('content[] read-back', () => {
+  describe('headerText', () => {
+    it.each(HOSTILE_TEXT)('reads back exactly as an ATX heading: %j', (value) => {
+      const parsed = readBack(`### ${headerText(value)}`);
+      expect(parsed.blocks).toEqual([
+        { type: 'heading', level: 3, listDepth: 0, quoted: false, lines: [value] },
+      ]);
+      expect(parsed.html).toEqual([]);
+    });
+
+    it.each(HOSTILE_TEXT)('reads back exactly inside a bold record header: %j', (value) => {
+      const parsed = readBack(`**${headerText(value)}** (${headerText('C00703975')})`);
+      expect(parsed.lines).toEqual([`${value} (C00703975)`]);
+      expect(parsed.html).toEqual([]);
+      expect(parsed.links).toEqual([]);
+    });
+
+    it('keeps a value that spans lines on its one line, every break read back as LF', () => {
+      const encoded = headerText(MULTI_LINE_TEXT);
+      expect(encoded).not.toMatch(/[\r\n]/);
+      expect(readBack(`### ${encoded}`).blocks).toEqual([
+        {
+          type: 'heading',
+          level: 3,
+          listDepth: 0,
+          quoted: false,
+          lines: [asParsed(MULTI_LINE_TEXT)],
+        },
+      ]);
+      expect(readBack(`**${encoded}** — tail`).lines).toEqual([
+        `${asParsed(MULTI_LINE_TEXT)} — tail`,
+      ]);
+    });
+
+    it('leaves identifiers and plain text as written', () => {
+      for (const value of ['and_chr', 'C00703975', 'P00003392', 'AT&T', '2024-01', 'MUR 8272']) {
+        expect(headerText(value)).toBe(value);
+      }
+    });
+  });
+
+  describe('renderRecord', () => {
+    it.each(HOSTILE_TEXT)('reads a string field back as key: value — %j', (value) => {
+      const parsed = readBack(renderRecord({ name: value, office: 'H' }));
+      expect(parsed.lines).toEqual([`name: ${value}`, 'office: H']);
+      expect(parsed.html).toEqual([]);
+      expect(parsed.links).toEqual([]);
+    });
+
+    it('keeps a value that spans lines inside its own field line, the next field after it', () => {
+      const text = renderRecord({ action: MULTI_LINE_TEXT, office: 'H' });
+      const parsed = readBack(text);
+      expect(parsed.blocks).toHaveLength(1);
+      expect(parsed.lines).toEqual([`action: ${asParsed(MULTI_LINE_TEXT)}`, 'office: H']);
+      expect(parsed.html).toEqual([]);
+    });
+
+    it('reads back a key that would open a link reference definition', () => {
+      const parsed = readBack(renderRecord({ '[x]': 5, '*y*': 'z' }));
+      expect(parsed.lines).toEqual(['[x]: 5', '*y*: z']);
+    });
+
+    it('escapes a string array as one list, so adjacent elements form no syntax', () => {
+      const parsed = readBack(renderRecord({ tags: ['x&amp', '<b', '/b>', '*a', 'b*'] }));
+      expect(parsed.lines).toEqual(['tags: x&amp, <b, /b>, *a, b*']);
+      expect(parsed.html).toEqual([]);
+    });
+
+    it('escapes the JSON fallback of a nested value', () => {
+      const parsed = readBack(renderRecord({ meta: { tag: '<b>x</b>', note: '*y*' } }));
+      expect(parsed.lines).toEqual(['meta: {"tag":"<b>x</b>","note":"*y*"}']);
+      expect(parsed.html).toEqual([]);
+    });
+
+    it('renders a field named for an Object prototype member generically, never through the prototype', () => {
+      const renderers = { name: nameOf };
+      expect(
+        renderRecord({ valueOf: 'v', toString: 't', constructor: 'c' }, undefined, renderers),
+      ).toBe('  valueOf: v\n  toString: t\n  constructor: c');
+    });
+
+    it('keeps identifiers and an inner underscore byte-identical', () => {
+      expect(renderRecord({ and_chr: 'snake_case_value', committee_id: 'C00703975' })).toBe(
+        '  and_chr: snake_case_value\n  committee_id: C00703975',
+      );
+    });
+  });
+
+  describe('search criteria echo', () => {
+    it.each(HOSTILE_TEXT)('reads back the one-line echo exactly: %j', (value) => {
+      const parsed = readBack(formatSearchCriteria({ query: value, cycle: 2024 })!);
+      expect(parsed.lines).toEqual([`Search criteria: query=${value} · cycle=2024`]);
+      expect(parsed.html).toEqual([]);
+    });
+
+    it('keeps a caller value that spans lines on the echo line', () => {
+      const echo = formatSearchCriteria({ query: MULTI_LINE_TEXT, cycle: 2024 })!;
+      expect(echo).not.toMatch(/[\r\n]/);
+      expect(readBack(echo).lines).toEqual([
+        `Search criteria: query=${asParsed(MULTI_LINE_TEXT)} · cycle=2024`,
+      ]);
+    });
+
+    it('reads back a JSON criterion value', () => {
+      const echo = formatSearchCriteria({ ids: ['<b>', '*a*'] })!;
+      expect(readBack(echo).lines).toEqual(['Search criteria: ids=["<b>","*a*"]']);
+    });
+
+    it.each(HOSTILE_TEXT)('reads back the empty-result criteria lines: %j', (value) => {
+      for (const [block] of [
+        formatEmptyResult({ query: value }, 'Hint.'),
+        formatExhaustedResult({ query: value }, { kind: 'cursor', count: 3 }),
+      ]) {
+        const parsed = readBack(block!.text);
+        expect(parsed.lines).toContain(`query: ${value}`);
+        expect(parsed.html).toEqual([]);
+      }
+    });
+
+    it('keeps a value that spans lines inside its criteria line', () => {
+      const parsed = readBack(
+        formatEmptyResult({ query: MULTI_LINE_TEXT, state: 'CA' }, 'Hint.')[0]!.text,
+      );
+      expect(parsed.lines).toContain(`query: ${asParsed(MULTI_LINE_TEXT)}`);
+      expect(parsed.lines).toContain('state: CA');
+    });
   });
 });

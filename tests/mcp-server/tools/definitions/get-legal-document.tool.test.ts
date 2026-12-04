@@ -50,6 +50,7 @@ import {
   utf8Bytes,
 } from '@/mcp-server/tools/definitions/get-legal-document.tool.js';
 import { contractFailure, declaredRecovery } from './contract-failure.js';
+import { asParsed, HOSTILE_TEXT, MULTI_LINE_TEXT, readBack } from './markdown-readback.js';
 
 const advisoryOpinion = (overrides: Record<string, unknown> = {}) => ({
   ao_no: '2024-01',
@@ -632,7 +633,7 @@ describe('getLegalDocument', () => {
       );
 
       expect(text).toBe(
-        '**8309** — Oklahoma Leadership Council\n\n  no: 8309\n  name: Oklahoma Leadership Council\n\n### commission_votes (1)\n\n1. action:\n   - The Commission decided by a vote of 4-0 to take the following actions in MUR 8309:\n\n     1. Accept the signed Conciliation Agreement, as recommended in the Memorandum to the Commission dated April 3, 2025.\n\n     2. Approve the appropriate letter.\n\n     3. Close the file effective 30 days from the date the certification of this vote is signed (or on the next business day after the 30th day, if the 30th day falls on a weekend or holiday).\n\n\n\n   vote_date: 2025-04-29T00:00:00\n\n_Search criteria: doc_type=murs · no=8309_',
+        '**8309** — Oklahoma Leadership Council\n\n  no: 8309\n  name: Oklahoma Leadership Council\n\n### commission_votes (1)\n\n1. action:\n   - The Commission decided by a vote of 4-0 to take the following actions in MUR 8309:\\\n     \\\n     1\\. Accept the signed Conciliation Agreement, as recommended in the Memorandum to the Commission dated April 3, 2025.\\\n     \\\n     2\\. Approve the appropriate letter.\\\n     \\\n     3\\. Close the file effective 30 days from the date the certification of this vote is signed (or on the next business day after the 30th day, if the 30th day falls on a weekend or holiday).\\\n     &#10;\n\n   vote_date: 2025-04-29T00:00:00\n\n_Search criteria: doc_type=murs · no=8309_',
       );
     });
 
@@ -658,7 +659,7 @@ describe('getLegalDocument', () => {
       );
 
       expect(text).toBe(
-        '**8309** — Oklahoma Leadership Council\n\n  no: 8309\n  name: Oklahoma Leadership Council\n\n### commission_votes (2)\n\n1. vote_date: 2024-08-27T00:00:00\n   action:\n   - The Commission failed by a vote of 3-3 to:\n\n     a. Open a MUR.\n\n     b. Find reason to believe that Oklahoma Leadership Council and John Elliott in his official capacity as treasurer violated 52 U.S.C. § 30104(b)(1), (2), (3), (4), (5), and 11 C.F.R. \n     § 104.3(a), (b) by failing to accurately report both receipts and disbursements.\n\n2. vote_date: 2024-08-27T00:00:00\n   action: l. Approve the appropriate letter.\n\n### dispositions (1)\n\n1. disposition: Conciliation: Pre Probable Cause\n   penalty: 174000\n\n_Search criteria: doc_type=murs · no=8309_',
+        '**8309** — Oklahoma Leadership Council\n\n  no: 8309\n  name: Oklahoma Leadership Council\n\n### commission_votes (2)\n\n1. vote_date: 2024-08-27T00:00:00\n   action:\n   - The Commission failed by a vote of 3-3 to:\\\n     \\\n     a. Open a MUR.\\\n     \\\n     b. Find reason to believe that Oklahoma Leadership Council and John Elliott in his official capacity as treasurer violated 52 U.S.C. § 30104(b)(1), (2), (3), (4), (5), and 11 C.F.R.&#32;\\\n     § 104.3(a), (b) by failing to accurately report both receipts and disbursements.\n\n2. vote_date: 2024-08-27T00:00:00\n   action: l. Approve the appropriate letter.\n\n### dispositions (1)\n\n1. disposition: Conciliation: Pre Probable Cause\n   penalty: 174000\n\n_Search criteria: doc_type=murs · no=8309_',
       );
     });
 
@@ -685,7 +686,7 @@ describe('getLegalDocument', () => {
       );
 
       expect(text).toBe(
-        '**8309** — Oklahoma Leadership Council\n\n  no: 8309\n  name: Oklahoma Leadership Council\n\n### commission_votes — entries 9–10 of 10 (offset 8)\n\n9. vote_date: 2020-01-02\n   action:\n   - Line one\n     Line two\n\n10. vote_date: 2020-03-04\n    action: Closed.\n\n_End of commission_votes._\n\n_Search criteria: doc_type=murs · no=8309 · array=commission_votes · offset=8_',
+        '**8309** — Oklahoma Leadership Council\n\n  no: 8309\n  name: Oklahoma Leadership Council\n\n### commission_votes — entries 9–10 of 10 (offset 8)\n\n9. vote_date: 2020-01-02\n   action:\n   - Line one\\\n     Line two\n\n10. vote_date: 2020-03-04\n    action: Closed.\n\n_End of commission_votes._\n\n_Search criteria: doc_type=murs · no=8309 · array=commission_votes · offset=8_',
       );
     });
 
@@ -708,7 +709,7 @@ describe('getLegalDocument', () => {
         }),
       );
       expect(spanning).toContain(
-        '### respondents — entries 3–3 of 3 (offset 2)\n\n3. Roe,\n   Richard\n\n_End of respondents._',
+        '### respondents — entries 3–3 of 3 (offset 2)\n\n3. Roe,\\\n   Richard\n\n_End of respondents._',
       );
     });
 
@@ -738,15 +739,18 @@ describe('getLegalDocument', () => {
       ]);
       const items = section.split(/\n(?=\d+\. )/);
       expect(items).toHaveLength(votes.length);
+      /** Each item reads back as its action, whole, nested under its key, then its date. */
       votes.forEach(({ action, vote_date }, i) => {
         const item = items[i]!;
         expect(item.startsWith(`${i + 1}. action:\n`)).toBe(true);
         expect(item).toContain(`\n   vote_date: ${vote_date}`);
-        const [first, ...rest] = action.split('\n');
-        expect(item).toContain(`\n   - ${first}\n`);
-        for (const line of rest.filter((l) => l.trim() !== '')) {
-          expect(item).toContain(`\n     ${line}`);
-        }
+        expect(readBack(item).blocks.map(({ listDepth, lines }) => ({ listDepth, lines }))).toEqual(
+          [
+            { listDepth: 1, lines: ['action:'] },
+            { listDepth: 2, lines: [asParsed(action)] },
+            { listDepth: 1, lines: [`vote_date: ${vote_date}`] },
+          ],
+        );
       });
     });
   });
@@ -767,6 +771,156 @@ describe('getLegalDocument', () => {
     it('bounds the trailer a framework join could produce for the given lines', () => {
       expect(enrichmentTrailerBytes([])).toBe(3);
       expect(enrichmentTrailerBytes(['**5 total**', '> note'])).toBe(3 + 13 + 8);
+    });
+  });
+
+  /**
+   * Every upstream string the record carries, and the array name a caller
+   * pages by, reads back under a CommonMark parse as the value
+   * `structuredContent` carries: the heading, scalar fields, section and slice
+   * entries, the held-back list, and the notice in the trailer.
+   */
+  describe('content[] read-back', () => {
+    /** Every text block of an assembled result, joined the way a reader sees them. */
+    const allText = (result: { content: unknown }) =>
+      (result.content as ContentBlock[])
+        .map((block) => (block.type === 'text' ? block.text : ''))
+        .join('');
+
+    it.each(HOSTILE_TEXT)('reads the heading and scalar fields back exactly: %j', (value) => {
+      const parsed = readBack(
+        formatText(
+          getLegalDocument.format!({
+            document: { no: value, name: value, status: value },
+            search_criteria: { doc_type: 'murs', no: value },
+          }),
+        ),
+      );
+      expect(parsed.lines).toEqual([
+        `${value} — ${value}`,
+        `no: ${value}`,
+        `name: ${value}`,
+        `status: ${value}`,
+        `Search criteria: doc_type=murs · no=${value}`,
+      ]);
+      expect(parsed.html).toEqual([]);
+    });
+
+    it('keeps a name that spans lines on the heading line', () => {
+      const parsed = readBack(
+        formatText(
+          getLegalDocument.format!({
+            document: { no: '1', name: MULTI_LINE_TEXT },
+            search_criteria: { doc_type: 'murs', no: '1' },
+          }),
+        ),
+      );
+      expect(parsed.lines[0]).toBe(`1 — ${asParsed(MULTI_LINE_TEXT)}`);
+    });
+
+    it.each(HOSTILE_TEXT)(
+      'reads a slice of an array named by caller text back, every entry its own item: %j',
+      (value) => {
+        const parsed = readBack(
+          formatText(
+            getLegalDocument.format!({
+              document: { no: '1' },
+              slice: { array: value, offset: 0, total: 2, entries: [value, MULTI_LINE_TEXT] },
+              search_criteria: { doc_type: 'murs', no: '1', array: value },
+            }),
+          ),
+        );
+        expect(parsed.blocks.find((b) => b.type === 'heading')?.lines).toEqual([
+          `${value} — entries 1–2 of 2 (offset 0)`,
+        ]);
+        expect(parsed.blocks.filter((b) => b.listDepth === 1).map((b) => b.lines)).toEqual([
+          [value],
+          [asParsed(MULTI_LINE_TEXT)],
+        ]);
+        expect(parsed.lines).toContain(`End of ${value}.`);
+        expect(parsed.html).toEqual([]);
+      },
+    );
+
+    it('keeps a section entry field that spans lines inside its own entry, the next field after it', () => {
+      const parsed = readBack(
+        formatText(
+          getLegalDocument.format!({
+            document: {
+              no: '1',
+              documents: [
+                { description: MULTI_LINE_TEXT, category: '<b>C</b> *x*' },
+                { category: '[next]' },
+              ],
+            },
+            search_criteria: { doc_type: 'murs', no: '1' },
+          }),
+        ),
+      );
+      const entries = parsed.blocks.filter((b) => b.listDepth > 0);
+      expect(entries.map(({ listDepth, lines }) => ({ listDepth, lines }))).toEqual([
+        { listDepth: 1, lines: ['description:'] },
+        { listDepth: 2, lines: [asParsed(MULTI_LINE_TEXT)] },
+        { listDepth: 1, lines: ['category: <b>C</b> *x*'] },
+        { listDepth: 1, lines: ['category: [next]'] },
+      ]);
+      expect(parsed.html).toEqual([]);
+    });
+
+    it.each(HOSTILE_TEXT)('reads a held-back array name back exactly: %j', (value) => {
+      const parsed = readBack(
+        formatText(
+          getLegalDocument.format!({
+            document: { no: '1' },
+            withheld: [{ array: value, count: 3, bytes: 120_000 }],
+            search_criteria: { doc_type: 'murs', no: '1' },
+          }),
+        ),
+      );
+      expect(parsed.blocks.filter((b) => b.listDepth === 1).map((b) => b.lines)).toEqual([
+        [`${value} — 3 entries, 120,000 bytes`],
+      ]);
+    });
+
+    it('quotes a notice naming the array in the trailer, escaped there and raw in structuredContent', async () => {
+      const array = '*votes* <b>';
+      mockService.getLegalDocument.mockResolvedValueOnce({ no: '1', name: 'X', [array]: [1] });
+
+      const result = await runToolContract(getLegalDocument, {
+        doc_type: 'murs',
+        no: '1',
+        array,
+        offset: 5,
+      });
+
+      const notice = (result.structuredContent as { notice: string }).notice;
+      expect(notice).toBe(
+        'offset 5 is past the end of *votes* <b>, which holds 1 entries (offsets 0–0). Request a lower offset.',
+      );
+      const parsed = readBack(allText(result));
+      expect(parsed.blocks.filter((b) => b.quoted).map((b) => b.lines)).toEqual([[notice]]);
+      expect(parsed.html).toEqual([]);
+    });
+
+    it('returns the record on structuredContent exactly as upstream sent it, links aside', async () => {
+      const record = {
+        no: '8272',
+        name: '<b>PAAU</b> & *co*',
+        respondents: ['Luiz <stephanie@terrisa2024.com>', '  edge  '],
+        commission_votes: [{ vote_date: '2025-02-12', action: '1. Close\r\nthe file.' }],
+        url: '/legal/matter-under-review/8272/',
+      };
+      mockService.getLegalDocument.mockResolvedValueOnce(structuredClone(record));
+
+      const result = await runToolContract(getLegalDocument, { doc_type: 'murs', no: '8272' });
+
+      expect((result.structuredContent as { document: unknown }).document).toStrictEqual({
+        ...record,
+        url: 'https://www.fec.gov/data/legal/matter-under-review/8272/',
+      });
+      const parsed = readBack(allText(result));
+      expect(parsed.lines).toContain('respondents: Luiz <stephanie@terrisa2024.com>,   edge  ');
+      expect(parsed.html).toEqual([]);
     });
   });
 });

@@ -119,6 +119,17 @@ describe('campaignAnalysisPrompt', () => {
     }
   });
 
+  /** Candidate totals read the full election period by default; committee totals read two-year cycles. */
+  it.each([
+    ['candidate_id', { candidate_id: 'S8GA00180', cycle: '2026' }],
+    ['candidate_name', { candidate_name: 'Jon Ossoff' }],
+  ] as const)('has step 1 (by %s) say which period each kind of totals covers', (_, args) => {
+    const step1 = section(firstMessage(args).content.text, 1);
+    expect(step1).toContain('full election period');
+    expect(step1).toContain('unless you pass election_full: false');
+    expect(step1).toContain('committee totals in step 2 are per two-year cycle');
+  });
+
   describe.each([
     ['candidate_id', { candidate_id: 'P80000722', cycle: '2024' }],
     ['candidate_name', { candidate_name: 'Joe Biden' }],
@@ -209,6 +220,24 @@ describe('campaignAnalysisPrompt', () => {
     );
 
     expect(firstMessage({ candidate_id: 'P00003392' }).content.text).not.toContain('Pass cycle=');
+  });
+
+  it('writes the even cycle an odd year maps to, and the year it came from', () => {
+    const text = firstMessage({ candidate_id: 'P00003392', cycle: '2023' }).content.text;
+
+    expect(text.split('\n')[0]).toContain('for the 2024 cycle');
+    expect(text).toContain(
+      'Cycle 2023 maps to 2024: FEC cycles are named for their even closing year, and 2024 covers January 2023 – December 2024.',
+    );
+    expect(text).toContain('Pass cycle=2024');
+    expect(text).not.toContain('cycle=2023');
+  });
+
+  it('writes an even cycle as given, with no mapping sentence', () => {
+    const text = firstMessage({ candidate_id: 'P00003392', cycle: '2024' }).content.text;
+
+    expect(text).toContain('Pass cycle=2024');
+    expect(text).not.toContain('maps to');
   });
 
   it('args parsing validates schema', () => {

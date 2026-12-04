@@ -51,6 +51,7 @@ type ElectionResult = {
   pagination: { page: number; pages: number; count: number; per_page: number };
   truncation_notice?: string;
   empty_result_notice?: string;
+  cycle_notice?: string;
 };
 
 const electionParams = electionResource.params!;
@@ -242,7 +243,7 @@ describe('electionResource', () => {
         expect(result.pagination).toEqual(emptyPage.pagination);
         const notice = result.empty_result_notice;
         expect(notice).toContain('No election races matched');
-        expect(notice).toContain('cycle is an even year');
+        expect(notice).not.toContain('even year');
         expect(notice).toContain('state code is correct');
         expect(notice).toContain('district exists for the given state');
         expect(result).not.toHaveProperty('truncation_notice');
@@ -279,6 +280,85 @@ describe('electionResource', () => {
 
       expect(result.truncation_notice).toContain('page 1 of 3');
       expect(result).not.toHaveProperty('empty_result_notice');
+    });
+  });
+
+  /** FEC names each cycle for its even closing year; an odd year lies inside the next one. */
+  describe('odd cycle', () => {
+    const MAPPED_2023 =
+      'Cycle 2023 maps to 2024: FEC cycles are named for their even closing year, and 2024 covers January 2023 – December 2024.';
+
+    it.each([
+      ['presidential', electionResource, { office: 'P' }, { office: 'president' }],
+      ['state', electionStateResource, { office: 'S', state: 'GA' }, { office: 'senate' }],
+      [
+        'district',
+        electionDistrictResource,
+        { office: 'H', state: 'GA', district: '05' },
+        { office: 'house', district: '05' },
+      ],
+    ] as const)(
+      'reads the containing even race on the %s template and says so',
+      async (_, def, raw, sent) => {
+        mockService.searchElections.mockResolvedValueOnce(
+          pageResult([{ candidate_id: 'S8GA00180' }]),
+        );
+
+        const ctx = createMockContext();
+        const params = def.params!.parse({ cycle: '2023', ...raw });
+        const result = (await def.handler(params as never, ctx)) as ElectionResult;
+
+        expect(mockService.searchElections).toHaveBeenCalledWith(
+          expect.objectContaining({ cycle: '2024', ...sent }),
+          ctx,
+        );
+        expect(result.cycle).toBe('2024');
+        expect(result.cycle_notice).toBe(MAPPED_2023);
+      },
+    );
+
+    it('keeps the mapping sentence beside the empty-race notice', async () => {
+      mockService.searchElections.mockResolvedValueOnce({
+        pagination: { page: 1, pages: 0, count: 0, per_page: 20 },
+        results: [],
+      });
+
+      const ctx = createMockContext();
+      const params = electionParams.parse({ cycle: '2023', office: 'P' });
+      const result = (await electionResource.handler(params, ctx)) as ElectionResult;
+
+      expect(result.cycle_notice).toBe(MAPPED_2023);
+      expect(result.empty_result_notice).toContain('No election races matched');
+    });
+
+    it('sends an even cycle as given, with no cycle_notice', async () => {
+      mockService.searchElections.mockResolvedValueOnce(pageResult([{ candidate_id: 'P1' }]));
+
+      const ctx = createMockContext();
+      const params = electionParams.parse({ cycle: '2024', office: 'P' });
+      const result = (await electionResource.handler(params, ctx)) as ElectionResult;
+
+      expect(mockService.searchElections).toHaveBeenCalledWith(
+        expect.objectContaining({ cycle: '2024' }),
+        ctx,
+      );
+      expect(result.cycle).toBe('2024');
+      expect(result).not.toHaveProperty('cycle_notice');
+    });
+
+    it.each(['2023.5', 'abc'])('sends a non-integer cycle %s as given, unmapped', async (cycle) => {
+      mockService.searchElections.mockResolvedValueOnce(pageResult([]));
+
+      const ctx = createMockContext();
+      const params = electionParams.parse({ cycle, office: 'P' });
+      const result = (await electionResource.handler(params, ctx)) as ElectionResult;
+
+      expect(mockService.searchElections).toHaveBeenCalledWith(
+        expect.objectContaining({ cycle }),
+        ctx,
+      );
+      expect(result.cycle).toBe(cycle);
+      expect(result).not.toHaveProperty('cycle_notice');
     });
   });
 

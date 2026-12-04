@@ -68,9 +68,17 @@ describe('candidateResource', () => {
     const params = paramsSchema.parse({ candidate_id: 'P00003392' });
     const result = await candidateResource.handler(params, ctx);
 
-    expect(result).toEqual({ ...candidate, ...totals, principal_committees: committees });
+    expect(result).toEqual({
+      ...candidate,
+      ...totals,
+      election_full: true,
+      principal_committees: committees,
+    });
     expect(mockService.getCandidate).toHaveBeenCalledWith('P00003392', ctx);
-    expect(mockService.getCandidateTotals).toHaveBeenCalledWith({ candidate_id: 'P00003392' }, ctx);
+    expect(mockService.getCandidateTotals).toHaveBeenCalledWith(
+      { candidate_id: 'P00003392', election_full: true },
+      ctx,
+    );
     expect(mockService.getCandidateCommittees).toHaveBeenCalledWith(
       'P00003392',
       { designation: 'P' },
@@ -115,6 +123,40 @@ describe('candidateResource', () => {
     expect(description).toContain('current designation');
     expect(description).toContain('openfec_lookup_elections');
     expect(description).toContain('candidate_pcc_id');
+  });
+
+  /** OpenFEC's newest row covers the latest election's whole period, which reads as two years unlabeled. */
+  it('labels the merged totals as the latest full election period, keeping their fields top-level', async () => {
+    const candidate = { candidate_id: 'S8GA00180', name: 'OSSOFF, T. JONATHAN', office: 'S' };
+    const totals = {
+      candidate_id: 'S8GA00180',
+      cycle: 2026,
+      election_year: 2026,
+      is_election: true,
+      receipts: 136_610_982.33,
+      coverage_start_date: '2021-01-01',
+      coverage_end_date: '2026-10-14',
+    };
+    mockService.getCandidate.mockResolvedValueOnce(pageResult([candidate]));
+    mockService.getCandidateTotals.mockResolvedValueOnce(pageResult([totals]));
+    mockService.getCandidateCommittees.mockResolvedValueOnce(pageResult([]));
+
+    const ctx = createMockContext({ errors: candidateResource.errors });
+    const result = (await candidateResource.handler(
+      paramsSchema.parse({ candidate_id: 'S8GA00180' }),
+      ctx,
+    )) as Record<string, unknown>;
+
+    expect(result).toMatchObject({
+      receipts: 136_610_982.33,
+      coverage_start_date: '2021-01-01',
+      election_full: true,
+    });
+    expect(result).not.toHaveProperty('totals');
+    const { description } = candidateResource;
+    expect(description).toContain('full election period');
+    expect(description).toContain('coverage_start_date');
+    expect(description).toContain('election_full: true');
   });
 
   it('validates candidate_id param', () => {

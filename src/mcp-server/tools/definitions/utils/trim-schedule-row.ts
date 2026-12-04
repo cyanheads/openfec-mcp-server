@@ -13,8 +13,8 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
-import { isRecord } from '@cyanheads/mcp-ts-core/utils';
-import { type RecordFieldRenderer, renderRecord } from './format-helpers.js';
+import { escapeMarkdownInline, isRecord } from '@cyanheads/mcp-ts-core/utils';
+import { headerText, type RecordFieldRenderer, renderRecord } from './format-helpers.js';
 
 type Row = Record<string, unknown>;
 
@@ -238,10 +238,11 @@ export const CommitteeMapSchema = z
 /** Keys a committee title already shows. */
 const TITLE_KEYS: ReadonlySet<string> = new Set(['name', 'committee_id']);
 
-/** `NAME (ID)`, or whichever of the two the record has. */
+/** `NAME (ID)`, or whichever of the two the record has, as one line of Markdown. */
 function committeeTitle(committee: Row): string {
-  const name = committee.name == null ? undefined : String(committee.name);
-  const id = committee.committee_id == null ? undefined : String(committee.committee_id);
+  const name = committee.name == null ? undefined : headerText(String(committee.name));
+  const id =
+    committee.committee_id == null ? undefined : headerText(String(committee.committee_id));
   if (name !== undefined && id !== undefined) return `${name} (${id})`;
   return name ?? id ?? 'Unknown';
 }
@@ -313,7 +314,7 @@ export function committeeRenderers(page: CommitteeMaps): Record<string, RecordFi
     renderers[spec.idKey] = (id) => {
       if (typeof id !== 'string' || !Object.hasOwn(map, id)) return null;
       const name = map[id]?.name;
-      return name == null ? null : `${id} (${String(name)})`;
+      return name == null ? null : escapeMarkdownInline(`${id} (${String(name)})`);
     };
   }
   return renderers;

@@ -17,6 +17,7 @@ import {
   RECIPIENT_COMMITTEES,
   trimScheduleRows,
 } from '@/mcp-server/tools/definitions/utils/trim-schedule-row.js';
+import { asParsed, HOSTILE_TEXT, MULTI_LINE_TEXT, readBack } from '../markdown-readback.js';
 
 type Row = Record<string, unknown>;
 
@@ -732,5 +733,61 @@ describe('committeeRenderers', () => {
     expect(renderRecord({ committee: { state: 'DC' } }, undefined, committeeRenderers({}))).toBe(
       '  committee:\n    Unknown\n    state: DC',
     );
+  });
+});
+
+/**
+ * A committee's name and ID are upstream text: every place a schedule page
+ * writes them into `content[]` — the hoisted committee's title, a map entry's
+ * bold title, a row's `C… (NAME)` ID line, a record left on its row — reads
+ * back as the value `structuredContent` carries.
+ */
+describe('committee text read-back', () => {
+  it.each(HOSTILE_TEXT)('reads the hoisted committee title back exactly: %j', (name) => {
+    const [block] = formatHoistedCommittee({ committee_id: 'C001', name, treasurer_name: name });
+    const parsed = readBack(block!);
+    expect(parsed.lines).toEqual([
+      `Committee (applies to every row below): ${name} (C001)`,
+      `treasurer_name: ${name}`,
+    ]);
+    expect(parsed.html).toEqual([]);
+  });
+
+  it.each(HOSTILE_TEXT)(
+    "reads a map entry's bold title and a row's ID line back exactly: %j",
+    (name) => {
+      const page = { committees: { C001: { committee_id: 'C001', name } } };
+      const [, entry] = formatCommitteeMaps(page);
+      expect(readBack(entry!).lines).toEqual([`${name} (C001)`]);
+
+      const row = readBack(
+        renderRecord({ committee_id: 'C001' }, undefined, committeeRenderers(page)),
+      );
+      expect(row.lines).toEqual([`committee_id: C001 (${name})`]);
+      expect(row.html).toEqual([]);
+    },
+  );
+
+  it('keeps a committee name that spans lines on its title line and inside its ID line', () => {
+    const page = { committees: { C001: { committee_id: 'C001', name: MULTI_LINE_TEXT } } };
+    const [, entry] = formatCommitteeMaps(page);
+    expect(readBack(entry!).lines).toEqual([`${asParsed(MULTI_LINE_TEXT)} (C001)`]);
+    expect(
+      readBack(
+        renderRecord({ committee_id: 'C001', amount: 5 }, undefined, committeeRenderers(page)),
+      ).lines,
+    ).toEqual([`committee_id: C001 (${asParsed(MULTI_LINE_TEXT)})`, 'amount: 5']);
+  });
+
+  it('reads a committee record left on its row back, title and fields', () => {
+    const parsed = readBack(
+      renderRecord(
+        { committee: { committee_id: 'C002', name: '<b>[PAC]</b>', city: '_X_' }, amount: 5 },
+        undefined,
+        committeeRenderers({}),
+      ),
+    );
+    expect(parsed.lines).toEqual(['committee:', '<b>[PAC]</b> (C002)', 'city: _X_', 'amount: 5']);
+    expect(parsed.html).toEqual([]);
   });
 });

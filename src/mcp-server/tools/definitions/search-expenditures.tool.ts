@@ -14,7 +14,13 @@ import {
 } from '@/services/openfec/openfec-service.js';
 import type { FecParams } from '@/services/openfec/types.js';
 import { validatePartyCode, validateStateCode } from './utils/code-validators.js';
-import { currentCycle } from './utils/election-cycle.js';
+import {
+  currentCycle,
+  ELECTION_FULL_DEFAULT,
+  electionPeriodCycles,
+  officeOf,
+  toEvenCycle,
+} from './utils/election-cycle.js';
 import {
   approximateCount,
   buildSearchCriteria,
@@ -25,6 +31,7 @@ import {
   formatEmptyResult,
   formatExhaustedResult,
   formatSearchCriteria,
+  headerText,
   itemizedPageNotice,
   PaginationSchema,
   renderRecord,
@@ -48,6 +55,80 @@ import {
 const supportOpposeLabel = (code: unknown) =>
   code === 'S' ? 'SUPPORT' : code === 'O' ? 'OPPOSE' : String(code ?? '');
 
+/** Fields a row's header shows, left out of its field lines. */
+const ROW_HEADER_KEYS: ReadonlySet<string> = new Set([
+  'candidate_name',
+  'support_oppose_indicator',
+]);
+
+/**
+ * A by_candidate row OpenFEC's full-election aggregate names no spender on:
+ * the spender has no committee record in the election cycle. Itemized rows
+ * always name their filer, and their nulls are dropped before format().
+ */
+const isUnnamedSpender = (row: Record<string, unknown>): boolean => row.committee_id === null;
+
+/**
+ * A row's header, `**[SUPPORT] NAME**` plus a marker for each kind of row not
+ * to be summed and for a row naming no spender, every upstream value encoded
+ * for one line.
+ */
+function expenditureHeader(row: Record<string, unknown>): string {
+  const indicator = headerText(supportOpposeLabel(row.support_oppose_indicator));
+  const candidate = headerText(String(row.candidate_name ?? row.candidate_id ?? 'Unknown'));
+  const header = markRowKinds(`**[${indicator}] ${candidate}**`, row);
+  return isUnnamedSpender(row) ? `${header} · spender not named by OpenFEC` : header;
+}
+
+const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+
+/**
+ * The sentence for a full-election by_candidate page holding rows that name no
+ * spender: how many and how much, why, and the `election_full: false` reads that
+ * name them — one per two-year cycle of each row's election period, whose
+ * cycles follow from the office its candidate_id (or the request's
+ * candidate_office) names and the election in its own `cycle`. Naming the
+ * spenders in the server would take every page of every cycle, so the caller
+ * gets the calls instead.
+ */
+function unnamedSpenderSentence(
+  rows: readonly Record<string, unknown>[],
+  request: {
+    candidate_id?: string | undefined;
+    candidate_office?: string | undefined;
+    support_oppose?: string | undefined;
+    cycle: number | undefined;
+  },
+): string | undefined {
+  const unnamed = rows.filter(isUnnamedSpender);
+  if (unnamed.length === 0) return;
+  const sum = unnamed.reduce((total, row) => total + Number(row.total), 0);
+  /** Distinct reads in first-seen order: a race page lists each candidate once per election. */
+  const reads = new Set<string>();
+  for (const row of unnamed) {
+    const id = typeof row.candidate_id === 'string' ? row.candidate_id : request.candidate_id;
+    const office =
+      (id ? officeOf(id) : undefined) ??
+      (request.candidate_office ? officeOf(request.candidate_office) : undefined);
+    const election = typeof row.cycle === 'number' ? row.cycle : request.cycle;
+    const cycles =
+      office === undefined
+        ? 'cycles unknown: its office is not established'
+        : election === undefined
+          ? 'cycles unknown: the row names no election cycle'
+          : `cycle ${electionPeriodCycles(office, election).join(', ')}`;
+    reads.add(`${id ? `candidate_id: ${JSON.stringify(id)}` : 'candidate_id unknown'} (${cycles})`);
+  }
+  const call = [
+    'mode: "by_candidate"',
+    'election_full: false',
+    ...(request.support_oppose
+      ? [`support_oppose: ${JSON.stringify(request.support_oppose)}`]
+      : []),
+  ].join(', ');
+  return `${unnamed.length} of ${rows.length} rows on this page, totaling ${usd.format(sum)}, name no spender (committee_id and committee_name are null): OpenFEC's full-election aggregate leaves out a spender with no committee record in the election cycle, such as one that terminated before it. The two-year reads of the period name each one: ${call}, one call per cycle for ${[...reads].join('; ')}.`;
+}
+
 const modes = ['itemized', 'by_candidate'] as const;
 
 /**
@@ -62,13 +143,6 @@ const BY_CANDIDATE_OFFICE: Record<'H' | 'S' | 'P', string> = {
 
 /** Applied when the caller leaves `most_recent` unset in itemized mode. */
 const MOST_RECENT_DEFAULT = true;
-
-/**
- * Applied when the caller leaves `election_full` unset in by_candidate mode —
- * OpenFEC's own default, and the one `openfec_lookup_elections` applies to the
- * same flag.
- */
-const ELECTION_FULL_DEFAULT = true;
 
 /**
  * Inputs the itemized Schedule E endpoint accepts and `/by_candidate/` does
@@ -248,7 +322,7 @@ export const searchExpenditures = tool('openfec_search_expenditures', {
       .number()
       .optional()
       .describe(
-        'Two-year election cycle (e.g., 2024). Even years only. Itemized mode defaults to the current cycle when omitted — Schedule E spans all history and an unscoped scan times out upstream. Pass an explicit cycle to search an earlier period. In by_candidate mode the cycle names the election, and election_full decides whether the totals cover the full election period ending in it (4yr president, 6yr senate, 2yr house) or only this two-year cycle.',
+        'Two-year election cycle (e.g., 2024). An odd year maps to the even cycle that contains it. Itemized mode defaults to the current cycle when omitted — Schedule E spans all history and an unscoped scan times out upstream. Pass an explicit cycle to search an earlier period. In by_candidate mode the cycle names the election, and election_full decides whether the totals cover the full election period ending in it (4yr president, 6yr senate, 2yr house) or only this two-year cycle.',
       ),
     min_date: z
       .string()
@@ -282,7 +356,7 @@ export const searchExpenditures = tool('openfec_search_expenditures', {
       .boolean()
       .optional()
       .describe(
-        'by_candidate only: expand cycle to the full election period (4yr president, 6yr senate, 2yr house) instead of the two-year cycle alone. Defaults to true when omitted; itemized mode rejects it, since that endpoint has no such parameter. Carries no schema default, so an explicit value is distinguishable from an omission.',
+        'by_candidate only: expand cycle to the full election period (4yr president, 6yr senate, 2yr house) instead of the two-year cycle alone. The full-election aggregate names no spender (committee_id null) for one with no committee record in the election cycle; the two-year reads name every spender. Defaults to true when omitted; itemized mode rejects it, since that endpoint has no such parameter. Carries no schema default, so an explicit value is distinguishable from an omission.',
       ),
     sort: z
       .enum([
@@ -320,7 +394,7 @@ export const searchExpenditures = tool('openfec_search_expenditures', {
         z
           .looseObject({})
           .describe(
-            'Itemized independent expenditure record (mode=itemized) or per-candidate aggregate row (mode=by_candidate). Itemized rows carry is_notice — true for a 24/48-hour notice, false for a periodic-report row, and most notice spending reappears on the next periodic report — and memo_code, "X" (with memoed_subtotal true) on a memo entry, which itemizes or restates another row and sits outside report totals. Never add notice rows to report rows, or memo entries to any other row.',
+            'Itemized independent expenditure record (mode=itemized) or per-candidate aggregate row (mode=by_candidate). On an itemized row, link_id is a string: the sub_id of the filing that reported the row, as openfec_search_filings returns it. Itemized rows carry is_notice — true for a 24/48-hour notice, false for a periodic-report row, and most notice spending reappears on the next periodic report — and memo_code, "X" (with memoed_subtotal true) on a memo entry, which itemizes or restates another row and sits outside report totals. Never add notice rows to report rows, or memo entries to any other row. A by_candidate row with committee_id null (and committee_name null) is real spending whose spender OpenFEC\'s full-election aggregate leaves unnamed, having no committee record in the election cycle; the notice names the election_full: false reads that name it.',
           ),
       )
       .describe(
@@ -366,7 +440,7 @@ export const searchExpenditures = tool('openfec_search_expenditures', {
       .string()
       .optional()
       .describe(
-        'Guidance when the response needs context: how to broaden a search that matched nothing, which requested position ran out when expenditures did match, that the total is an estimate, how many rows on an itemized page that mixes them with other rows are 24/48-hour notices or memo entries and not to be summed with the rest, or — by_candidate in the current cycle — that spending filed only on 24/48-hour notices is missing from the totals, with the itemized call that lists it. Several apply at once as sentences of one notice.',
+        'Guidance when the response needs context: that an odd cycle was mapped to the even cycle containing it, which the request and search_criteria then carry; how to broaden a search that matched nothing, which requested position ran out when expenditures did match, that the total is an estimate, how many rows on an itemized page that mixes them with other rows are 24/48-hour notices or memo entries and not to be summed with the rest, how many rows of a by_candidate page read with election_full true name no spender (committee_id null), their summed total, and the election_full: false calls, one per two-year cycle of the period, that name the spenders, or — by_candidate in the current cycle — that spending filed only on 24/48-hour notices is missing from the totals, with the itemized call that lists it. Several apply at once as sentences of one notice.',
       ),
   },
 
@@ -384,6 +458,9 @@ export const searchExpenditures = tool('openfec_search_expenditures', {
         mode === 'itemized' ? { exclusion: true, other: true } : {},
       );
     }
+
+    /** Both modes send, echo, and reason about the mapped cycle, never the odd year. */
+    const { cycle: mappedCycle, notice: cycleNotice } = toEvenCycle(input.cycle);
 
     /* ---------------------------------------------------------------- */
     /*  Itemized expenditures (keyset/SEEK)                             */
@@ -413,14 +490,15 @@ export const searchExpenditures = tool('openfec_search_expenditures', {
        * the timeout is retried — so scope the query the way itemized
        * contributions already do rather than sending an unbounded request.
        */
-      const cycle = input.cycle ?? currentCycle();
+      const cycle = mappedCycle ?? currentCycle();
       const mostRecent = input.most_recent ?? MOST_RECENT_DEFAULT;
       /**
        * Both `cycle` and `most_recent` can default, and a default the caller
        * cannot see is the failure the criteria echo exists to close — so the
        * echo and the cursor identity are both built from the effective values,
        * not the raw input. Binding the cursor to the effective values also
-       * keeps an omitted `most_recent` and an explicit `true` on one identity.
+       * keeps an omitted `most_recent` and an explicit `true` on one identity,
+       * and an odd cycle and the even cycle it maps to.
        */
       const applied = { ...input, cycle, most_recent: mostRecent };
       const params: FecParams = {
@@ -482,11 +560,17 @@ export const searchExpenditures = tool('openfec_search_expenditures', {
       });
 
       ctx.enrich.total(result.pagination.count);
-      const notice = itemizedPageNotice(
-        result.pagination,
-        trimmed.results,
-        'No independent expenditures matched. Try a different cycle, broaden filters, or verify the candidate_id/committee_id. Not all races attract significant outside spending.',
-      );
+      /** `notice` is last-wins: the mapped-cycle sentence and the page's own go out in one call. */
+      const notice = [
+        cycleNotice,
+        itemizedPageNotice(
+          result.pagination,
+          trimmed.results,
+          'No independent expenditures matched. Try a different cycle, broaden filters, or verify the candidate_id/committee_id. Not all races attract significant outside spending.',
+        ),
+      ]
+        .filter(Boolean)
+        .join(' ');
       if (notice) ctx.enrich.notice(notice);
 
       return {
@@ -563,7 +647,7 @@ export const searchExpenditures = tool('openfec_search_expenditures', {
     if (input.candidate_office) params.office = BY_CANDIDATE_OFFICE[input.candidate_office];
     if (input.candidate_office_state) params.state = input.candidate_office_state;
     if (input.candidate_office_district) params.district = input.candidate_office_district;
-    if (input.cycle) params.cycle = input.cycle;
+    if (mappedCycle) params.cycle = mappedCycle;
 
     const result = await fec.getExpendituresByCandidate(params, ctx);
     ctx.log.info('Expenditures by candidate fetched', {
@@ -573,22 +657,33 @@ export const searchExpenditures = tool('openfec_search_expenditures', {
 
     ctx.enrich.total(result.pagination.count);
     /** `notice` is last-wins: every sentence this page earns goes out in one call. */
-    const inCurrentCycle = input.cycle === undefined || input.cycle >= currentCycle();
-    const notices: string[] = [];
+    const inCurrentCycle = mappedCycle === undefined || mappedCycle >= currentCycle();
+    const notices: string[] = cycleNotice ? [cycleNotice] : [];
     const exhausted = exhaustedPage(result.pagination, result.results.length);
     if (exhausted) {
       notices.push(describeExhaustedPosition(exhausted));
     } else if (result.results.length === 0) {
       notices.push(inCurrentCycle ? BY_CANDIDATE_NONE_REPORTED : BY_CANDIDATE_NO_MATCH);
     }
-    if (inCurrentCycle) notices.push(noticeGapSentence(input));
+    const unnamed = electionFull
+      ? unnamedSpenderSentence(result.results as Record<string, unknown>[], {
+          ...input,
+          cycle: mappedCycle,
+        })
+      : undefined;
+    if (unnamed) notices.push(unnamed);
+    if (inCurrentCycle) notices.push(noticeGapSentence({ ...input, cycle: mappedCycle }));
     if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
 
     return {
       results: result.results,
       mode: 'by_candidate' as const,
       pagination: toPagination(result.pagination),
-      search_criteria: buildSearchCriteria({ ...input, election_full: electionFull }),
+      search_criteria: buildSearchCriteria({
+        ...input,
+        cycle: mappedCycle,
+        election_full: electionFull,
+      }),
     };
   },
 
@@ -622,11 +717,7 @@ export const searchExpenditures = tool('openfec_search_expenditures', {
     }
     const renderers = committeeRenderers(result);
     for (const r of result.results) {
-      const indicator = supportOpposeLabel(r.support_oppose_indicator);
-      const candidate = String(r.candidate_name ?? r.candidate_id ?? 'Unknown');
-      lines.push(
-        `${markRowKinds(`**[${indicator}] ${candidate}**`, r)}\n${renderRecord(r, new Set(['candidate_name', 'support_oppose_indicator']), renderers)}`,
-      );
+      lines.push(`${expenditureHeader(r)}\n${renderRecord(r, ROW_HEADER_KEYS, renderers)}`);
     }
     lines.push(...formatCommitteeMaps(result));
     if (isItemized && result.next_cursor) {

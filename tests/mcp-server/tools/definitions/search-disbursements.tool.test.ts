@@ -37,8 +37,9 @@ vi.mock('@/services/openfec/openfec-service.js', async (importOriginal) => ({
 
 import { searchDisbursements } from '@/mcp-server/tools/definitions/search-disbursements.tool.js';
 import { APPROXIMATE_COUNT_NOTICE } from '@/mcp-server/tools/definitions/utils/format-helpers.js';
-import { cursorQuery, encodeCursor } from '@/services/openfec/openfec-service.js';
+import { cursorQuery, encodeCursor, OpenFecService } from '@/services/openfec/openfec-service.js';
 import { contractFailure, declaredRecovery } from './contract-failure.js';
+import { asParsed, HOSTILE_HEADER, readBack } from './markdown-readback.js';
 
 /** The page sentence for memo rows mixed with other rows, as the row-kind helper words it. */
 const MEMO_SENTENCE = (n: number, m: number) =>
@@ -681,6 +682,21 @@ describe('searchDisbursements', () => {
   });
 
   describe('format', () => {
+    it('reads the upstream recipient name in a row header back exactly', () => {
+      const blocks = searchDisbursements.format!({
+        results: [{ recipient_name: HOSTILE_HEADER, memo_code: 'X' }],
+        mode: 'itemized',
+        next_cursor: null,
+        count: 1,
+        search_criteria: {},
+      });
+
+      const parsed = readBack(formatText(blocks));
+      expect(parsed.lines).toContain(`${asParsed(HOSTILE_HEADER)} · memo entry`);
+      expect(parsed.html).toEqual([]);
+      expect(parsed.links).toEqual([]);
+    });
+
     it('renders itemized disbursements with recipient and description', () => {
       const blocks = searchDisbursements.format!({
         results: [disbursementRecord()],
@@ -816,6 +832,36 @@ describe('searchDisbursements', () => {
       );
       expect(text).toContain('    affiliated_committee_name: DNC STATE PARTY VICTORY FUND');
       expect(text).toContain('    cycles: 1976, 2024');
+    });
+  });
+
+  /**
+   * The body parse, row shaping, and rendering together: OpenFEC sends link_id
+   * as a 19-digit JSON number, which only the raw body text holds exactly.
+   */
+  describe('link_id through the real service', () => {
+    it('carries the digits OpenFEC sent on both surfaces', async () => {
+      const body =
+        '{"api_version":"1.0","pagination":{"count":1,"per_page":20,"last_indexes":null},"results":[{"committee_id":"C00571703","recipient_name":"ACME LLC","disbursement_amount":2500.0,"link_id":4101520261612466335,"sub_id":"4110920261646177593"}]}';
+      const upstream = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async () => new Response(body));
+      const real = new OpenFecService();
+      mockService.searchDisbursements.mockImplementationOnce(real.searchDisbursements.bind(real));
+
+      try {
+        const result = await runToolContract(searchDisbursements, {
+          committee_id: 'C00571703',
+          cycle: 2026,
+        });
+
+        const [row] = (result.structuredContent as { results: Record<string, unknown>[] }).results;
+        expect(upstream).toHaveBeenCalledOnce();
+        expect(row?.link_id).toBe('4101520261612466335');
+        expect(wireText(result)).toContain('link_id: 4101520261612466335');
+      } finally {
+        upstream.mockRestore();
+      }
     });
   });
 
@@ -1077,6 +1123,147 @@ describe('searchDisbursements', () => {
       expect(mockService.searchDisbursements.mock.calls[0]![0]).not.toHaveProperty(
         'recipient_state',
       );
+    });
+  });
+
+  describe('odd cycle', () => {
+    const MAPPING =
+      'Cycle 2023 maps to 2024: FEC cycles are named for their even closing year, and 2024 covers January 2023 – December 2024.';
+
+    /** One keyset page as the service resolves it. */
+    const seekPage = (results: Record<string, unknown>[]) => ({
+      pagination: { count: results.length, per_page: 20 },
+      results,
+      nextCursor: null,
+    });
+
+    const call = async (
+      input: Parameters<typeof runToolContract<typeof searchDisbursements>>[1],
+    ) => {
+      const result = await runToolContract(searchDisbursements, input);
+      expect(result.isError).toBeFalsy();
+      const structured = result.structuredContent as {
+        notice?: string;
+        search_criteria: Record<string, unknown>;
+      };
+      return { structured, text: wireText(result) };
+    };
+
+    /** OpenFEC answers an odd two_year_transaction_period with a 422. */
+    it('searches itemized rows in the even cycle containing an odd year and binds the cursor to it', async () => {
+      mockService.searchDisbursements.mockResolvedValueOnce(seekPage([]));
+
+      const { structured, text } = await call({ committee_id: 'C00703975', cycle: 2023 });
+
+      const [params, query] = mockService.searchDisbursements.mock.calls[0]!;
+      expect(params.two_year_transaction_period).toBe(2024);
+      expect(query).toEqual({
+        scope: 'openfec_search_disbursements',
+        args: { mode: 'itemized', committee_id: 'C00703975', cycle: '2024' },
+      });
+      expect(structured.search_criteria).toMatchObject({ cycle: 2024 });
+      expect(structured.notice).toBe(
+        `${MAPPING} No itemized disbursements matched. Try a different cycle, broaden name/description filters, or look up the committee by name with openfec_search_committees.`,
+      );
+      expect(text).toContain(MAPPING);
+    });
+
+    it.each([2023, 2024])(
+      'resumes a cursor issued for cycle 2023 when re-sent with cycle %i',
+      async (cycle) => {
+        mockService.searchDisbursements
+          .mockResolvedValueOnce(seekPage([disbursementRecord()]))
+          .mockResolvedValueOnce(seekPage([disbursementRecord()]));
+        await call({ committee_id: 'C00703975', cycle: 2023 });
+        const issued = encodeCursor(
+          { last_index: '999' },
+          mockService.searchDisbursements.mock.calls[0]![1],
+        );
+
+        await call({ committee_id: 'C00703975', cycle, cursor: issued });
+
+        expect(mockService.searchDisbursements.mock.calls[1]![0]).toMatchObject({
+          last_index: '999',
+          two_year_transaction_period: 2024,
+        });
+      },
+    );
+
+    it('aggregates the even cycle containing an odd year', async () => {
+      mockService.getDisbursementAggregates.mockResolvedValueOnce({
+        pagination: { ...PAGE, count: 1 },
+        results: [aggregateRecord()],
+      });
+
+      const { structured, text } = await call({
+        mode: 'by_purpose',
+        committee_id: 'C00703975',
+        cycle: 2023,
+      });
+
+      expect(mockService.getDisbursementAggregates.mock.calls[0]![1]).toMatchObject({
+        cycle: 2024,
+      });
+      expect(structured.search_criteria).toMatchObject({ cycle: 2024 });
+      expect(structured.notice).toBe(MAPPING);
+      expect(text).toContain(MAPPING);
+    });
+
+    it('searches an even cycle as sent, with no notice', async () => {
+      mockService.searchDisbursements.mockResolvedValueOnce(seekPage([disbursementRecord()]));
+
+      const { structured, text } = await call({ committee_id: 'C00703975', cycle: 2024 });
+
+      expect(mockService.searchDisbursements.mock.calls[0]![0].two_year_transaction_period).toBe(
+        2024,
+      );
+      expect(structured.search_criteria).toMatchObject({ cycle: 2024 });
+      expect(structured).not.toHaveProperty('notice');
+      expect(text).not.toContain('maps to');
+    });
+  });
+
+  describe('disbursement_purpose_category', () => {
+    /** The categories /schedules/schedule_b/ accepts, as its 422 and the OpenAPI enum list them. */
+    const CATEGORIES = [
+      'ADMINISTRATIVE',
+      'ADVERTISING',
+      'CONTRIBUTIONS',
+      'EVENTS',
+      'FUNDRAISING',
+      'LOAN-REPAYMENTS',
+      'MATERIALS',
+      'OTHER',
+      'POLLING',
+      'REFUNDS',
+      'TRANSFERS',
+      'TRAVEL',
+    ];
+
+    it('names every accepted category and the by_purpose hand-off in its description', () => {
+      const description =
+        searchDisbursements.input.shape.disbursement_purpose_category.description ?? '';
+      for (const category of CATEGORIES) expect(description).toContain(category);
+      expect(description).toMatch(/case-insensitive/);
+      expect(description).toMatch(/by_purpose/);
+    });
+
+    it('passes a value outside the list through for OpenFEC to judge', async () => {
+      mockService.searchDisbursements.mockResolvedValueOnce({
+        pagination: { count: 0, per_page: 20 },
+        results: [],
+        nextCursor: null,
+      });
+      const input = searchDisbursements.input.parse({
+        committee_id: 'C00703975',
+        disbursement_purpose_category: 'media',
+      });
+
+      await searchDisbursements.handler(input, ctx);
+
+      expect(mockService.searchDisbursements.mock.calls[0]![0]).toMatchObject({
+        disbursement_purpose_category: 'media',
+      });
     });
   });
 });

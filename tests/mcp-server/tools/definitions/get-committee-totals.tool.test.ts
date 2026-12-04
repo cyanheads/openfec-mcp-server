@@ -72,8 +72,13 @@ import {
   routeCommitteeTotals,
 } from '../../../services/openfec/committee-totals-upstream.js';
 import { contractFailure, declaredRecovery } from './contract-failure.js';
+import { asParsed, HOSTILE_HEADER, readBack } from './markdown-readback.js';
 
 const PAGE = { page: 1, pages: 1, count: 0, per_page: 20 };
+
+/** The sentence that discloses an odd cycle's mapping to the even cycle containing it. */
+const CYCLE_2023_NOTICE =
+  'Cycle 2023 maps to 2024: FEC cycles are named for their even closing year, and 2024 covers January 2023 – December 2024.';
 
 const totalsRow = (overrides: Record<string, unknown> = {}) => ({
   committee_id: 'C00703975',
@@ -214,6 +219,22 @@ describe('getCommitteeTotals', () => {
 
       expect((err as McpError).message).toContain('cycle 1990');
       expect((err as McpError).data).toMatchObject({ cycle: 1990 });
+    });
+
+    it('names the mapped cycle and the mapping when an odd-cycle miss is cycle-scoped', async () => {
+      mockService.getCommitteeTotals.mockResolvedValueOnce({ pagination: PAGE, results: [] });
+
+      const err = await contractFailure(getCommitteeTotals, {
+        committee_id: 'C00703975',
+        cycle: 1991,
+      });
+
+      expect(mockService.getCommitteeTotals.mock.calls[0]![1]).toMatchObject({ cycle: 1992 });
+      expect(err.data).toMatchObject({ reason: 'committee_totals_not_found', cycle: 1992 });
+      expect(err.message).toContain('no financial totals for cycle 1992.');
+      expect(err.message).toContain(
+        'Cycle 1991 maps to 1992: FEC cycles are named for their even closing year, and 1992 covers January 1991 – December 1992.',
+      );
     });
 
     it('throws committee_id_required_for_single_mode when no committee_id is given', async () => {
@@ -369,6 +390,35 @@ describe('getCommitteeTotals', () => {
       expect(getEnrichment(ctx).notice).toContain('No committee totals matched');
     });
 
+    it('maps an odd cycle and leads the one notice with the mapping, on both surfaces', async () => {
+      mockService.getCommitteeTotalsByEntityType.mockResolvedValueOnce({
+        pagination: PAGE,
+        results: [],
+      });
+
+      const result = await runToolContract(getCommitteeTotals, {
+        mode: 'by_entity_type',
+        entity_type: 'pac',
+        cycle: 2023,
+      });
+
+      expect(result.isError).toBeFalsy();
+      expect(mockService.getCommitteeTotalsByEntityType.mock.calls[0]![1]).toMatchObject({
+        cycle: 2024,
+      });
+      const structured = result.structuredContent as {
+        notice?: string;
+        search_criteria: Record<string, unknown>;
+      };
+      const notice = `${CYCLE_2023_NOTICE} No committee totals matched. Try a different cycle, lower the receipts or disbursements threshold, or widen the entity_type — house-senate holds both chambers, and party is separate from pac-party.`;
+      expect(structured.notice).toBe(notice);
+      expect(structured.search_criteria).toMatchObject({ cycle: 2024 });
+      const text = (result.content as ContentBlock[])
+        .map((block) => (block.type === 'text' ? block.text : ''))
+        .join('\n');
+      expect(text).toContain(CYCLE_2023_NOTICE);
+    });
+
     it('rejects an entity_type outside the closed enum', () => {
       expect(() =>
         getCommitteeTotals.input.parse({ mode: 'by_entity_type', entity_type: 'house' }),
@@ -476,6 +526,22 @@ describe('getCommitteeTotals', () => {
   });
 
   describe('format', () => {
+    it('reads every upstream value in a row header back exactly', () => {
+      const id = HOSTILE_HEADER.toUpperCase();
+      const blocks = getCommitteeTotals.format!({
+        results: [{ committee_name: HOSTILE_HEADER, committee_id: id, cycle: id, receipts: 5 }],
+        mode: 'by_entity_type',
+        pagination: { ...PAGE, count: 1 },
+        search_criteria: {},
+      });
+
+      const parsed = readBack(formatText(blocks));
+      const value = asParsed(HOSTILE_HEADER);
+      expect(parsed.blocks[1]?.lines).toEqual([`${value} (${id}) · cycle ${id} — $5 raised`]);
+      expect(parsed.html).toEqual([]);
+      expect(parsed.links).toEqual([]);
+    });
+
     it('renders the mode, per-row header, remaining fields, and pagination', () => {
       const blocks = getCommitteeTotals.format!({
         results: [totalsRow()],
@@ -624,6 +690,7 @@ describe('getCommitteeTotals through the real service', () => {
     const structured = result.structuredContent as {
       results: Record<string, unknown>[];
       pagination: Record<string, unknown>;
+      search_criteria: Record<string, unknown>;
       notice?: string;
     };
     const text = (result.content as ContentBlock[])
@@ -733,6 +800,32 @@ describe('getCommitteeTotals through the real service', () => {
 
     expect(cycles).toEqual([2020]);
     expect(requestsSent(http)).toEqual(['C00703975/totals?page=1&per_page=20&cycle=2020']);
+  });
+
+  /** OpenFEC answers an odd year with a 404, which read as a committee with no totals. */
+  it('reads an odd cycle as the even cycle that contains it, saying so on both surfaces', async () => {
+    const { structured, text, cycles } = await call({ committee_id: 'C00703975', cycle: 2023 });
+
+    expect(requestsSent(http)).toEqual(['C00703975/totals?page=1&per_page=20&cycle=2024']);
+    expect(cycles).toEqual([2024]);
+    expect(structured.search_criteria).toEqual({
+      committee_id: 'C00703975',
+      cycle: 2024,
+      mode: 'single',
+    });
+    expect(structured.notice).toBe(CYCLE_2023_NOTICE);
+    expect(text).toContain('**HARRIS FOR PRESIDENT** (C00703975) · cycle 2024');
+    expect(text).toContain(CYCLE_2023_NOTICE);
+  });
+
+  it('reads an even cycle as sent, with no mapping sentence', async () => {
+    const { structured, text, cycles } = await call({ committee_id: 'C00703975', cycle: 2024 });
+
+    expect(requestsSent(http)).toEqual(['C00703975/totals?page=1&per_page=20&cycle=2024']);
+    expect(cycles).toEqual([2024]);
+    expect(structured.search_criteria).toMatchObject({ cycle: 2024 });
+    expect(structured).not.toHaveProperty('notice');
+    expect(text).not.toContain('maps to');
   });
 
   it('reads mode by_entity_type in one request, without the history', async () => {

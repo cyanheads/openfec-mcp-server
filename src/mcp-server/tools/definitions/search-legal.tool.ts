@@ -19,6 +19,7 @@ import {
   formatEmptyResult,
   formatExhaustedResult,
   formatSearchCriteria,
+  headerText,
   renderRecord,
   SearchCriteriaSchema,
 } from './utils/format-helpers.js';
@@ -206,14 +207,14 @@ const typesFor = (filter: TypeSpecificFilter): LegalDocType[] =>
  */
 const stripEmphasis = (text: string): string => text.replaceAll('<em>', '').replaceAll('</em>', '');
 
-/** Human-readable labels for document type discriminators. */
-const typeLabels: Record<string, string> = {
-  advisory_opinion: 'Advisory Opinion',
-  mur: 'Matter Under Review (MUR)',
-  adr: 'Alternative Dispute Resolution',
-  admin_fine: 'Administrative Fine',
-  statute: 'Statute',
-};
+/** Human-readable labels for document type discriminators, keyed by the upstream value. */
+const typeLabels = new Map<string, string>([
+  ['advisory_opinion', 'Advisory Opinion'],
+  ['mur', 'Matter Under Review (MUR)'],
+  ['adr', 'Alternative Dispute Resolution'],
+  ['admin_fine', 'Administrative Fine'],
+  ['statute', 'Statute'],
+]);
 
 type LegalRecord = Record<string, unknown>;
 
@@ -230,8 +231,8 @@ const ARCHIVED_HEADER_KEYS = new Set([...HEADER_KEYS, 'mur_name']);
 
 /** One result's `content[]` rendering: its header line, then its field lines. */
 function renderResult(doc: LegalRecord): string {
-  const id = legalDocumentNumber(doc);
-  const name = legalDocumentTitle(doc);
+  const id = headerText(legalDocumentNumber(doc));
+  const name = headerText(legalDocumentTitle(doc));
   const header = id
     ? name
       ? `**${id}** — ${name}`
@@ -265,7 +266,7 @@ function assembleText(
   }
   const sections: string[] = [];
   for (const [docType, items] of grouped) {
-    sections.push(`### ${typeLabels[docType] ?? docType}\n${items.join('\n\n')}`);
+    sections.push(`### ${typeLabels.get(docType) ?? headerText(docType)}\n${items.join('\n\n')}`);
   }
   sections.push(`\n_${totalCount} total matching document(s)_`);
   const echo = formatSearchCriteria(criteria);

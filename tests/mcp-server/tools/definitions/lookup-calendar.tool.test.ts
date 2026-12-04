@@ -38,6 +38,7 @@ vi.mock('@/services/openfec/openfec-service.js', async (importOriginal) => ({
 import { lookupCalendar as lookupCalendarTool } from '@/mcp-server/tools/definitions/lookup-calendar.tool.js';
 import { assertKnownParams } from '@/services/openfec/openfec-service.js';
 import { contractFailure, declaredRecovery } from './contract-failure.js';
+import { asParsed, HOSTILE_HEADER, readBack } from './markdown-readback.js';
 
 const PAGE = { page: 1, pages: 1, count: 0, per_page: 20 };
 
@@ -567,6 +568,20 @@ describe('lookupCalendarTool', () => {
   });
 
   describe('format', () => {
+    it('reads the upstream summary in an entry header back exactly', () => {
+      const blocks = lookupCalendarTool.format!({
+        results: [{ summary: HOSTILE_HEADER, start_date: '2024-07-15' }],
+        mode: 'events',
+        pagination: { ...PAGE, count: 1 },
+        search_criteria: {},
+      });
+
+      const parsed = readBack(formatText(blocks));
+      expect(parsed.blocks[1]?.lines).toEqual([asParsed(HOSTILE_HEADER), 'start_date: 2024-07-15']);
+      expect(parsed.html).toEqual([]);
+      expect(parsed.links).toEqual([]);
+    });
+
     it('renders calendar entries', () => {
       const blocks = lookupCalendarTool.format!({
         results: [

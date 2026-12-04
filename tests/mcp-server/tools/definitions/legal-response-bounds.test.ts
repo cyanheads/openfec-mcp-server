@@ -652,6 +652,47 @@ describe('openfec_get_legal_document response budget', () => {
     expect(http.calls).toHaveLength(0);
   });
 
+  /**
+   * Escaping doubles a run of `*` in `content[]`, and the array a slice pages
+   * recurs in its heading, its closing line, and the notice the trailer
+   * quotes. Each is counted as rendered, so a slice filled to the edge stays
+   * within the budget on both surfaces.
+   */
+  it('fills a slice of escape-heavy entries in an escape-heavy array to the budget as rendered', async () => {
+    const array = `${'*_[<b>]_*'.repeat(100)} votes`;
+    const at = async (size: number) => {
+      http.reset();
+      docRoute({
+        no: '1',
+        name: 'EDGE',
+        [array]: [
+          { category: 'A', description: '*'.repeat(20_000) },
+          { category: 'B', description: '*'.repeat(size) },
+          { category: 'C', description: 'tail' },
+        ],
+      });
+      return runToolContract(getLegalDocument, { doc_type: 'murs', no: '1', array });
+    };
+    let lo = 1_000;
+    let hi = 45_000;
+    while (hi - lo > 1) {
+      const mid = Math.floor((lo + hi) / 2);
+      if ((sc(await at(mid)).slice as Slice).entries.length >= 2) lo = mid;
+      else hi = mid;
+    }
+
+    const fits = await at(lo);
+    expect((sc(fits).slice as Slice).next_offset).toBe(2);
+    expect(sc(fits).notice).toContain(array);
+    expect(text(fits)).toContain(`> ${'\\*\\_\\[\\<b>\\]\\_\\*'.repeat(100)} votes continues`);
+    expectWithinBudget(fits);
+    expect(surfaces(fits).content).toBeGreaterThan(RESPONSE_BUDGET_BYTES - 2_000);
+
+    const over = await at(hi);
+    expect((sc(over).slice as Slice).entries).toHaveLength(1);
+    expectWithinBudget(over);
+  });
+
   it('fills a slice exactly to the budget, and holds the next entry back one byte later', async () => {
     const at = async (size: number) => {
       http.reset();

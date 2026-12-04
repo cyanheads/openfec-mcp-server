@@ -13,7 +13,7 @@ import {
 } from '@/services/openfec/openfec-service.js';
 import type { FecParams } from '@/services/openfec/types.js';
 import { validateStateCode } from './utils/code-validators.js';
-import { currentCycle } from './utils/election-cycle.js';
+import { currentCycle, toEvenCycle } from './utils/election-cycle.js';
 import {
   approximateCount,
   buildSearchCriteria,
@@ -24,6 +24,7 @@ import {
   formatEmptyResult,
   formatExhaustedResult,
   formatSearchCriteria,
+  headerText,
   itemizedPageNotice,
   PaginationSchema,
   renderRecord,
@@ -133,12 +134,14 @@ export const searchDisbursements = tool('openfec_search_disbursements', {
     disbursement_purpose_category: z
       .string()
       .optional()
-      .describe('Purpose category code. Itemized only.'),
+      .describe(
+        "Purpose category, case-insensitive: ADMINISTRATIVE, ADVERTISING, CONTRIBUTIONS, EVENTS, FUNDRAISING, LOAN-REPAYMENTS, MATERIALS, OTHER, POLLING, REFUNDS, TRANSFERS, or TRAVEL. A by_purpose row's `purpose` passes straight in. Itemized only.",
+      ),
     cycle: z
       .number()
       .optional()
       .describe(
-        'Two-year election cycle (e.g., 2024). Even years only. Itemized mode defaults to the current cycle when omitted — Schedule B spans all history, and an all-history scan of an active committee times out upstream. Pass an explicit cycle to search an earlier period.',
+        'Two-year election cycle (e.g., 2024); an odd year maps to the even cycle that contains it. Itemized mode defaults to the current cycle when omitted — Schedule B spans all history, and an all-history scan of an active committee times out upstream. Pass an explicit cycle to search an earlier period.',
       ),
     min_date: z
       .string()
@@ -184,7 +187,7 @@ export const searchDisbursements = tool('openfec_search_disbursements', {
         z
           .looseObject({})
           .describe(
-            'Itemized disbursement record (mode=itemized) or aggregate row (mode=by_purpose, by_recipient, by_recipient_id). An itemized row with memo_code "X" (memoed_subtotal: true) is a memo entry: it itemizes another row, named by back_reference_transaction_id when filed, or restates earlier activity, and FEC leaves it out of report totals — never add it to the other rows. A row paying a registered committee names it by recipient_committee_id; its record is in recipient_committees. Aggregate rows carry memo_count and memo_total beside count and total: the bucket\'s memo entries, which count and total already exclude — never add memo_total to total.',
+            'Itemized disbursement record (mode=itemized) or aggregate row (mode=by_purpose, by_recipient, by_recipient_id). On an itemized row, link_id is a string: the sub_id of the filing that reported the row, as openfec_search_filings returns it. An itemized row with memo_code "X" (memoed_subtotal: true) is a memo entry: it itemizes another row, named by back_reference_transaction_id when filed, or restates earlier activity, and FEC leaves it out of report totals — never add it to the other rows. A row paying a registered committee names it by recipient_committee_id; its record is in recipient_committees. Aggregate rows carry memo_count and memo_total beside count and total: the bucket\'s memo entries, which count and total already exclude — never add memo_total to total.',
           ),
       )
       .describe(
@@ -230,13 +233,15 @@ export const searchDisbursements = tool('openfec_search_disbursements', {
       .string()
       .optional()
       .describe(
-        'Guidance when the response needs context: how to broaden a search that matched nothing, which requested position ran out when disbursements did match, that the total is an estimate, or how many rows on the page are memo entries not to be added to the rest. Every applicable sentence is joined into this one notice.',
+        'Guidance when the response needs context: which even cycle an odd cycle input mapped to, how to broaden a search that matched nothing, which requested position ran out when disbursements did match, that the total is an estimate, or how many rows on the page are memo entries not to be added to the rest. Every applicable sentence is joined into this one notice.',
       ),
   },
 
   async handler(input, ctx) {
     const fec = getOpenFecService();
     const mode = input.mode;
+    /** Upstream answers an odd cycle with a 422 or no rows, so every read uses the even cycle containing it. */
+    const { cycle: requestedCycle, notice: cycleNotice } = toEvenCycle(input.cycle);
 
     validateCommitteeId(input.committee_id);
 
@@ -261,9 +266,9 @@ export const searchDisbursements = tool('openfec_search_disbursements', {
         });
       }
 
-      const cycle = input.cycle ?? currentCycle();
+      const cycle = requestedCycle ?? currentCycle();
       /**
-       * The cycle can default, and a default the caller cannot see is the
+       * The cycle can default or map, and a value the caller cannot see is the
        * failure the criteria echo exists to close — so the echo and the cursor
        * identity are both built from the effective values, not the raw input.
        */
@@ -313,11 +318,16 @@ export const searchDisbursements = tool('openfec_search_disbursements', {
       });
 
       ctx.enrich.total(result.pagination.count);
-      const notice = itemizedPageNotice(
-        result.pagination,
-        trimmed.results,
-        'No itemized disbursements matched. Try a different cycle, broaden name/description filters, or look up the committee by name with openfec_search_committees.',
-      );
+      const notice = [
+        cycleNotice,
+        itemizedPageNotice(
+          result.pagination,
+          trimmed.results,
+          'No itemized disbursements matched. Try a different cycle, broaden name/description filters, or look up the committee by name with openfec_search_committees.',
+        ),
+      ]
+        .filter(Boolean)
+        .join(' ');
       if (notice) ctx.enrich.notice(notice);
 
       return {
@@ -359,31 +369,35 @@ export const searchDisbursements = tool('openfec_search_disbursements', {
       sort: '-total',
       sort_hide_null: true,
     };
-    if (input.cycle) params.cycle = input.cycle;
+    if (requestedCycle) params.cycle = requestedCycle;
 
     const result = await fec.getDisbursementAggregates(mode, params, ctx);
     ctx.log.info('Disbursement aggregates fetched', {
       mode,
       committee_id: input.committee_id,
+      cycle: requestedCycle,
       count: result.pagination.count,
       returned: result.results.length,
     });
 
     ctx.enrich.total(result.pagination.count);
+    /** `notice` is last-wins, so every sentence this page earns goes out in one call. */
+    const notices = cycleNotice ? [cycleNotice] : [];
     const exhausted = exhaustedPage(result.pagination, result.results.length);
     if (exhausted) {
-      ctx.enrich.notice(describeExhaustedPosition(exhausted));
+      notices.push(describeExhaustedPosition(exhausted));
     } else if (result.results.length === 0) {
-      ctx.enrich.notice(
+      notices.push(
         'No disbursement aggregates matched. Verify the committee_id is correct and the cycle is set correctly.',
       );
     }
+    if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
 
     return {
       results: result.results,
       mode,
       pagination: toPagination(result.pagination),
-      search_criteria: buildSearchCriteria(input),
+      search_criteria: buildSearchCriteria({ ...input, cycle: requestedCycle }),
     };
   },
 
@@ -414,7 +428,8 @@ export const searchDisbursements = tool('openfec_search_disbursements', {
       }
       const renderers = committeeRenderers(result);
       for (const r of result.results) {
-        const header = markRowKinds(`**${String(r.recipient_name ?? 'Unknown')}**`, r);
+        const name = headerText(String(r.recipient_name ?? 'Unknown'));
+        const header = markRowKinds(`**${name}**`, r);
         lines.push(`${header}\n${renderRecord(r, new Set(['recipient_name']), renderers)}`);
       }
       lines.push(...formatCommitteeMaps(result));

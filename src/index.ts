@@ -19,7 +19,7 @@ await createApp({
   prompts: allPromptDefinitions,
   skills: 'skills',
   instructions:
-    'Use the openfec_* tools for US federal campaign finance data: candidates, committees, contributions (Schedule A), disbursements (Schedule B), independent expenditures (Schedule E), filings, elections, calendar, and legal documents. Candidate IDs use H/S/P prefixes (House/Senate/President); committee IDs use C. Cycles are even-year integers covering the prior 2 years (2024 = Jan 2023 – Dec 2024). Itemized disbursements scope to committee_id, not candidate_id; itemized contributions scope to the recipient committee_id or a donor (contributor_id, contributor_name, or contributor_employer), never candidate_id.',
+    'Use the openfec_* tools for US federal campaign finance data: candidates, committees, contributions (Schedule A), disbursements (Schedule B), independent expenditures (Schedule E), filings, elections, calendar, and legal documents. Candidate IDs use H/S/P prefixes (House/Senate/President); committee IDs use C. Cycles are even-year integers covering the prior 2 years (2024 = Jan 2023 – Dec 2024); an odd year maps to the even cycle that contains it, and the response says so. Itemized disbursements scope to committee_id, not candidate_id; itemized contributions scope to the recipient committee_id or a donor (contributor_id, contributor_name, or contributor_employer), never candidate_id. In content[], a backslash before punctuation or a line break, and a numeric reference such as &#32; or &#10;, are Markdown encoding; structuredContent carries every string as written.',
   landing: {
     // Public hosted catalog — serve full tool/resource/prompt inventory without auth
     requireAuth: false,
@@ -38,6 +38,8 @@ await createApp({
     'resources/templates/list': { ttlMs: 3_600_000, cacheScope: 'public' },
     'server/discover': { ttlMs: 3_600_000, cacheScope: 'public' },
   },
+  // Sends nothing unless the user opts in with MCP_USAGE_REPORTING=true.
+  usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' },
   setup() {
     initOpenFecService();
   },

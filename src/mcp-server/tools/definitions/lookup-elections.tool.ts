@@ -9,6 +9,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { getOpenFecService } from '@/services/openfec/openfec-service.js';
 import type { FecParams, PageResult } from '@/services/openfec/types.js';
 import { validateStateCode } from './utils/code-validators.js';
+import { ELECTION_FULL_DEFAULT, toEvenCycle } from './utils/election-cycle.js';
 import {
   buildSearchCriteria,
   describeExhaustedPosition,
@@ -17,6 +18,7 @@ import {
   formatEmptyResult,
   formatExhaustedResult,
   formatSearchCriteria,
+  headerText,
   PaginationSchema,
   renderRecord,
   SearchCriteriaSchema,
@@ -45,13 +47,19 @@ const FILED_GEOGRAPHY: Partial<
 const asFiled = (field: 'state' | 'district', value: string): string =>
   field === 'district' && /^\d$/.test(value) ? `0${value}` : value.toUpperCase();
 
-const OFFICE_LABEL: Record<string, string> = { H: 'House', S: 'Senate', P: 'President' };
+/** Keyed by the upstream office value, which a `{}` literal would resolve through the prototype. */
+const OFFICE_LABEL = new Map([
+  ['H', 'House'],
+  ['S', 'Senate'],
+  ['P', 'President'],
+]);
 
 /**
  * Head a ZIP-search race locator with the race it names — `GA-05 House 2026`,
  * `GA Senate 2026`, `President 2024` — and return the fields that heading
  * carries verbatim. A presidential race's state and district and a Senate
- * race's district stay as fields: they are the values to pass back.
+ * race's district stay as fields: they are the values to pass back. The
+ * heading is plain text built from upstream values; the caller encodes it.
  */
 function raceLocatorHeading(row: Record<string, unknown>): {
   heading: string;
@@ -71,13 +79,19 @@ function raceLocatorHeading(row: Record<string, unknown>): {
       : office === 'H'
         ? [take('state'), take('district')].filter(Boolean).join('-')
         : take('state');
-  const label = office === undefined ? undefined : (OFFICE_LABEL[office] ?? office);
+  const label = office === undefined ? undefined : (OFFICE_LABEL.get(office) ?? office);
   const heading = [place, label, take('cycle')].filter(Boolean).join(' ');
   return { heading: heading || 'Race locator', carried };
 }
 
-/** Applied when the caller leaves `election_full` unset on a non-ZIP query. */
-const ELECTION_FULL_DEFAULT = true;
+/** Fields a race candidate's header shows, left out of its field lines. */
+const CANDIDATE_HEADER_KEYS: ReadonlySet<string> = new Set(['candidate_name', 'candidate_id']);
+
+/** A race candidate's header, `**NAME** (ID)`, every upstream value encoded for one line. */
+function candidateHeader(row: Record<string, unknown>): string {
+  const name = headerText(String(row.candidate_name ?? 'Unknown'));
+  return row.candidate_id ? `**${name}** (${headerText(String(row.candidate_id))})` : `**${name}**`;
+}
 
 /** What a ZIP-scoped search accepts — quoted in the rejection. */
 const ZIP_SEARCH_INPUTS = [
@@ -92,18 +106,29 @@ const ZIP_SEARCH_INPUTS = [
 ];
 const SUMMARY_INPUTS = ['mode', 'office', 'cycle', 'state', 'district', 'election_full'];
 
+/**
+ * What to check when a search matched no race, from the inputs as sent: a ZIP
+ * search names the ZIP, and office when it narrowed that ZIP's races.
+ */
+function emptyHint(criteria: { zip?: unknown; office?: unknown }): string {
+  if (criteria.zip === undefined) {
+    return 'Verify the state code is correct for senate/house races and the district exists for the given state.';
+  }
+  return `Verify the ZIP code is a valid US ZIP${criteria.office === undefined ? '' : ', or omit office to list every race covering it'}.`;
+}
+
 export const lookupElections = tool('openfec_lookup_elections', {
   description:
-    "Look up federal election races and candidate financial summaries. Find who's running in a race with fundraising totals, or get an aggregate race summary.",
+    "Look up federal election races and candidate financial summaries. Find who's running in a race with fundraising totals, list every race covering a ZIP code, or get an aggregate race summary.",
   annotations: { readOnlyHint: true, idempotentHint: true },
 
   errors: [
     {
-      reason: 'cycle_must_be_even',
+      reason: 'missing_office',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'Cycle is an odd year',
+      when: 'Office omitted without a zip, in either mode (a summary given a zip fails summary_does_not_support_zip instead)',
       recovery:
-        'Federal election cycles are two-year periods ending in even years (e.g., 2024, 2026).',
+        'Pass office (H, S, or P) to name the race, or in mode "search" pass a zip without office to list every race covering that ZIP.',
     },
     {
       reason: 'missing_state_for_office',
@@ -147,10 +172,20 @@ export const lookupElections = tool('openfec_lookup_elections', {
       .enum(['search', 'summary'])
       .default('search')
       .describe(
-        'search = candidates in a race with financial totals; with zip, locators for the races covering that ZIP instead. summary = aggregate race financial summary.',
+        'search = candidates in a race with financial totals (office required); with zip, locators for the races covering that ZIP instead (office optional). summary = aggregate race financial summary (office required).',
       ),
-    office: z.enum(['H', 'S', 'P']).describe('Office sought: H=House, S=Senate, P=President.'),
-    cycle: z.number().int().describe('Election cycle year (even years only, e.g. 2024).'),
+    office: z
+      .enum(['H', 'S', 'P'])
+      .optional()
+      .describe(
+        'Office sought: H=House, S=Senate, P=President. Required except in a search with zip, where omitting it lists every race covering the ZIP and passing it narrows to that office.',
+      ),
+    cycle: z
+      .number()
+      .int()
+      .describe(
+        'Election cycle year (e.g. 2024); an odd year maps to the even cycle that contains it.',
+      ),
     state: z
       .string()
       .optional()
@@ -167,7 +202,7 @@ export const lookupElections = tool('openfec_lookup_elections', {
       .string()
       .optional()
       .describe(
-        'ZIP code — returns a locator (office, state, district, cycle) for each race covering this ZIP, not candidates; pass a locator back as state and district for that race. Search mode only.',
+        "ZIP code — returns a locator (office, state, district, cycle) for each race covering this ZIP, not candidates: every race when office is omitted, the presidential race included in a presidential cycle, or only that office's races when office is given. Pass a locator back as office, state, and district for that race. Search mode only.",
       ),
     election_full: z
       .boolean()
@@ -219,15 +254,25 @@ export const lookupElections = tool('openfec_lookup_elections', {
       .string()
       .optional()
       .describe(
-        'Guidance when the response carries no election results: how to broaden a search that matched nothing, or which requested position ran out when results did match.',
+        'Context for the response: that an odd cycle was mapped to the even cycle containing it, which the results and search_criteria then carry; and, when no election results came back, how to broaden a search that matched nothing, or which requested position ran out when results did match. Several apply at once as sentences of one notice.',
       ),
   },
 
   async handler(input, ctx) {
-    if (input.cycle % 2 !== 0) {
-      throw ctx.fail('cycle_must_be_even', undefined, {
-        cycle: input.cycle,
-      });
+    const { cycle, notice: cycleNotice } = toEvenCycle(input.cycle);
+    /**
+     * Only a ZIP search can locate races without naming an office. A summary
+     * given a zip fails summary_does_not_support_zip below, which names the
+     * mode that does take one.
+     */
+    if (!input.office && !input.zip) {
+      throw ctx.fail(
+        'missing_office',
+        input.mode === 'search'
+          ? 'A search without a zip needs office to name the race.'
+          : 'Mode "summary" needs office to name the race.',
+        { mode: input.mode },
+      );
     }
     // ZIP resolves geography on its own — only require state/district when no zip
     if (!input.zip) {
@@ -244,7 +289,12 @@ export const lookupElections = tool('openfec_lookup_elections', {
       }
     }
 
-    const filed = FILED_GEOGRAPHY[input.office];
+    /**
+     * Without an office the ZIP search filters rows instead: state keeps the
+     * Senate and House races filed under it and district the House races,
+     * while a presidential race passes both — so there is no misfiled value.
+     */
+    const filed = input.office && FILED_GEOGRAPHY[input.office];
     if (filed) {
       const misplaced = (['state', 'district'] as const).filter((field) => {
         const value = input[field];
@@ -304,9 +354,10 @@ export const lookupElections = tool('openfec_lookup_elections', {
     /** election_full carries no schema default, so the echo reports the effective value. */
     const electionFull = input.election_full ?? ELECTION_FULL_DEFAULT;
 
+    /** Absent only on a ZIP search, which then locates every race covering the ZIP. */
     const params: FecParams = {
-      office: OFFICE_API_FORM[input.office],
-      cycle: input.cycle,
+      ...(input.office ? { office: OFFICE_API_FORM[input.office] } : {}),
+      cycle,
     };
     if (input.state) params.state = input.state;
     if (input.district) params.district = input.district;
@@ -314,9 +365,10 @@ export const lookupElections = tool('openfec_lookup_elections', {
 
     if (input.mode === 'summary') {
       params.election_full = electionFull;
-      ctx.log.info('Fetching election summary', { office: input.office, cycle: input.cycle });
+      ctx.log.info('Fetching election summary', { office: input.office, cycle });
       const summary = await fec.getElectionSummary(params, ctx);
       ctx.enrich.total(1);
+      if (cycleNotice) ctx.enrich.notice(cycleNotice);
       const summaryRecord: Record<string, unknown> = {
         ...(summary as unknown as Record<string, unknown>),
         _independent_expenditures_note:
@@ -326,7 +378,7 @@ export const lookupElections = tool('openfec_lookup_elections', {
         results: [summaryRecord],
         mode: 'summary' as const,
         pagination: { page: 1, pages: 1, count: 1, per_page: 1 },
-        search_criteria: buildSearchCriteria({ ...input, election_full: electionFull }),
+        search_criteria: buildSearchCriteria({ ...input, cycle, election_full: electionFull }),
       };
     }
 
@@ -337,47 +389,48 @@ export const lookupElections = tool('openfec_lookup_elections', {
     // /elections/search/ supports zip but not election_full; /elections/ supports election_full
     ctx.log.info('Searching elections', {
       office: input.office,
-      cycle: input.cycle,
+      cycle,
       zip: input.zip,
     });
     /**
      * A page past the end of a nonzero result set is a position to correct,
      * not a race that never happened — so it never gets the zero-match hint.
+     * `notice` is last-wins: the mapped-cycle sentence and the page's own go
+     * out in one call.
      */
     const noticeFor = (data: PageResult, zeroMatchNotice: string) => {
       ctx.enrich.total(data.pagination.count);
       const exhausted = exhaustedPage(data.pagination, data.results.length);
-      if (exhausted) {
-        ctx.enrich.notice(describeExhaustedPosition(exhausted));
-      } else if (data.results.length === 0) {
-        ctx.enrich.notice(zeroMatchNotice);
-      }
+      const pageNotice = exhausted
+        ? describeExhaustedPosition(exhausted)
+        : data.results.length === 0
+          ? zeroMatchNotice
+          : undefined;
+      const notice = [cycleNotice, pageNotice].filter(Boolean).join(' ');
+      if (notice) ctx.enrich.notice(notice);
     };
 
     if (input.zip) {
       const data = await fec.searchElectionsByZip(params, ctx);
       noticeFor(
         data,
-        'No election races found for this ZIP. Verify the cycle is an even year and the ZIP code is a valid US ZIP.',
+        `No election races found for this ZIP in this cycle. ${emptyHint({ zip: input.zip, office: input.office })}`,
       );
       return {
         results: data.results,
         mode: 'search' as const,
         pagination: toPagination(data.pagination),
-        search_criteria: buildSearchCriteria(input),
+        search_criteria: buildSearchCriteria({ ...input, cycle }),
       };
     }
     params.election_full = electionFull;
     const data = await fec.searchElections(params, ctx);
-    noticeFor(
-      data,
-      'No election races matched. Verify the cycle is an even year, the state code is correct for senate/house races, and the district exists for the given state.',
-    );
+    noticeFor(data, `No election races matched. ${emptyHint({})}`);
     return {
       results: data.results,
       mode: 'search' as const,
       pagination: toPagination(data.pagination),
-      search_criteria: buildSearchCriteria({ ...input, election_full: electionFull }),
+      search_criteria: buildSearchCriteria({ ...input, cycle, election_full: electionFull }),
     };
   },
 
@@ -389,7 +442,7 @@ export const lookupElections = tool('openfec_lookup_elections', {
       }
       return formatEmptyResult(
         result.search_criteria,
-        'Verify the cycle is an even year, the state code is correct for senate/house races, and the district exists for the given state.',
+        emptyHint(result.search_criteria),
         result.mode,
       );
     }
@@ -424,7 +477,6 @@ export const lookupElections = tool('openfec_lookup_elections', {
       ];
     }
 
-    const headerKeys = new Set(['candidate_name', 'candidate_id']);
     /** A ZIP search returns race locators, not candidates. */
     const zipSearch = result.search_criteria.zip !== undefined;
 
@@ -433,13 +485,12 @@ export const lookupElections = tool('openfec_lookup_elections', {
       ...result.results.map((r) => {
         if (zipSearch) {
           const { heading, carried } = raceLocatorHeading(r);
+          const header = `**${headerText(heading)}**`;
           const fields = renderRecord(r, carried);
-          return fields ? `**${heading}**\n${fields}` : `**${heading}**`;
+          return fields ? `${header}\n${fields}` : header;
         }
-        const name = String(r.candidate_name ?? 'Unknown');
-        const id = r.candidate_id ? String(r.candidate_id) : '';
-        const header = id ? `**${name}** (${id})` : `**${name}**`;
-        const fields = renderRecord(r, headerKeys);
+        const header = candidateHeader(r);
+        const fields = renderRecord(r, CANDIDATE_HEADER_KEYS);
         return fields ? `${header}\n${fields}` : header;
       }),
       footer,

@@ -38,6 +38,7 @@ vi.mock('@/services/openfec/openfec-service.js', async (importOriginal) => ({
 
 import { lookupElections as lookupElectionsTool } from '@/mcp-server/tools/definitions/lookup-elections.tool.js';
 import { contractFailure, declaredRecovery } from './contract-failure.js';
+import { asParsed, HOSTILE_HEADER, readBack } from './markdown-readback.js';
 
 const PAGE = { page: 1, pages: 1, count: 0, per_page: 20 };
 
@@ -248,15 +249,20 @@ describe('lookupElectionsTool', () => {
       expect(mockService.getElectionSummary).not.toHaveBeenCalled();
     });
 
-    it('throws on odd cycle year', async () => {
+    it('maps an odd cycle year to its even cycle instead of rejecting it', async () => {
+      mockService.searchElections.mockResolvedValueOnce({
+        pagination: { ...PAGE, count: 1 },
+        results: [{ candidate_name: 'SMITH, JANE', candidate_id: 'P00001234' }],
+      });
       const input = lookupElectionsTool.input.parse({
         office: 'P',
         cycle: 2025,
       });
 
-      await expect(lookupElectionsTool.handler(input, ctx)).rejects.toMatchObject({
-        code: JsonRpcErrorCode.ValidationError,
-      });
+      const result = await lookupElectionsTool.handler(input, ctx);
+
+      expect(mockService.searchElections.mock.calls[0]![0]).toMatchObject({ cycle: 2026 });
+      expect(result.search_criteria).toMatchObject({ cycle: 2026 });
     });
 
     it('throws when senate lookup missing state', async () => {
@@ -327,6 +333,24 @@ describe('lookupElectionsTool', () => {
   });
 
   describe('format', () => {
+    it('reads every upstream value in a candidate header back exactly', () => {
+      const id = HOSTILE_HEADER.toUpperCase();
+      const blocks = lookupElectionsTool.format!({
+        results: [{ candidate_name: HOSTILE_HEADER, candidate_id: id, party: 'DEM' }],
+        mode: 'search',
+        pagination: { ...PAGE, count: 1 },
+        search_criteria: {},
+      });
+
+      const parsed = readBack(formatText(blocks));
+      expect(parsed.blocks[1]?.lines).toEqual([
+        `${asParsed(HOSTILE_HEADER)} (${id})`,
+        'party: DEM',
+      ]);
+      expect(parsed.html).toEqual([]);
+      expect(parsed.links).toEqual([]);
+    });
+
     it('renders candidate financial info', () => {
       const blocks = lookupElectionsTool.format!({
         results: [
@@ -811,6 +835,41 @@ describe('lookupElectionsTool', () => {
       expect(text).not.toContain('****');
     });
 
+    it('reads every upstream value in a locator heading back exactly', () => {
+      const district = HOSTILE_HEADER.toUpperCase();
+      const text = formatText(
+        lookupElectionsTool.format!({
+          results: [
+            { office: 'H', state: HOSTILE_HEADER, district, cycle: HOSTILE_HEADER },
+            { office: HOSTILE_HEADER, state: 'GA', cycle: 2026 },
+          ],
+          mode: 'search',
+          pagination: { ...PAGE, count: 2 },
+          search_criteria: ZIP_CRITERIA,
+        }),
+      );
+
+      const parsed = readBack(text);
+      const value = asParsed(HOSTILE_HEADER);
+      expect(parsed.blocks[1]?.lines).toEqual([`${value}-${district} House ${value}`]);
+      expect(parsed.blocks[2]?.lines).toEqual([`GA ${value} 2026`]);
+      expect(parsed.html).toEqual([]);
+      expect(parsed.links).toEqual([]);
+    });
+
+    it('heads an office named for an Object prototype member with the office as filed', () => {
+      const text = formatText(
+        lookupElectionsTool.format!({
+          results: [{ office: 'constructor', state: 'GA', cycle: 2026 }],
+          mode: 'search',
+          pagination: { ...PAGE, count: 1 },
+          search_criteria: ZIP_CRITERIA,
+        }),
+      );
+
+      expect(text).toContain('**GA constructor 2026**');
+    });
+
     it('returns the upstream rows unchanged and heads them on content[]', async () => {
       const row = { ...locators[0]! };
       mockService.searchElectionsByZip.mockResolvedValueOnce({
@@ -883,6 +942,303 @@ describe('lookupElectionsTool', () => {
       expect(note).toContain('is_notice: true');
       expect(note).not.toContain('verified');
       expect(formatText(lookupElectionsTool.format!(result))).toContain(note);
+    });
+  });
+
+  /** FEC names each cycle for its even closing year; an odd year lies inside the next one. */
+  describe('odd cycle', () => {
+    const MAPPED_2023 =
+      'Cycle 2023 maps to 2024: FEC cycles are named for their even closing year, and 2024 covers January 2023 – December 2024.';
+
+    const text = (blocks: unknown) =>
+      (blocks as ContentBlock[])
+        .map((block) => (block.type === 'text' ? block.text : ''))
+        .join('\n');
+
+    it('declares no cycle_must_be_even failure', () => {
+      expect(lookupElectionsTool.errors?.map((entry) => entry.reason)).not.toContain(
+        'cycle_must_be_even',
+      );
+    });
+
+    it('answers the containing even race with the mapping sentence on both surfaces', async () => {
+      mockService.searchElections.mockResolvedValueOnce({
+        pagination: { ...PAGE, count: 1 },
+        results: [{ candidate_name: 'OSSOFF, T. JONATHAN', candidate_id: 'S8GA00180' }],
+      });
+
+      const result = await runToolContract(lookupElectionsTool, {
+        office: 'S',
+        cycle: 2023,
+        state: 'GA',
+      });
+
+      expect(result.isError).toBeFalsy();
+      expect(mockService.searchElections.mock.calls[0]![0]).toMatchObject({
+        cycle: 2024,
+        office: 'senate',
+        state: 'GA',
+      });
+      const structured = result.structuredContent as {
+        notice?: string;
+        search_criteria: Record<string, unknown>;
+      };
+      expect(structured.notice).toBe(MAPPED_2023);
+      expect(structured.search_criteria).toMatchObject({ cycle: 2024 });
+      expect(text(result.content)).toContain(MAPPED_2023);
+      expect(text(result.content)).toContain('cycle=2024');
+    });
+
+    it('leads the zero-match guidance with the mapping sentence, in one notice', async () => {
+      mockService.searchElections.mockResolvedValueOnce({
+        pagination: { page: 1, pages: 0, count: 0, per_page: 20 },
+        results: [],
+      });
+
+      const result = await runToolContract(lookupElectionsTool, {
+        office: 'H',
+        cycle: 2023,
+        state: 'WA',
+        district: '99',
+      });
+
+      const notice = (result.structuredContent as { notice?: string }).notice ?? '';
+      expect(notice.indexOf(MAPPED_2023)).toBe(0);
+      expect(notice).toContain('No election races matched');
+      expect(notice).not.toContain('even year');
+      expect(text(result.content)).toContain(notice);
+      expect(text(result.content)).not.toContain('even year');
+    });
+
+    it('maps the cycle of a ZIP search and drops the even-year check from its zero-match hint', async () => {
+      mockService.searchElectionsByZip.mockResolvedValueOnce({
+        pagination: { page: 1, pages: 0, count: 0, per_page: 20 },
+        results: [],
+      });
+
+      const result = await runToolContract(lookupElectionsTool, {
+        office: 'H',
+        cycle: 2023,
+        zip: '00000',
+      });
+
+      expect(mockService.searchElectionsByZip.mock.calls[0]![0]).toMatchObject({ cycle: 2024 });
+      const notice = (result.structuredContent as { notice?: string }).notice ?? '';
+      expect(notice.indexOf(MAPPED_2023)).toBe(0);
+      expect(notice).toContain('No election races found for this ZIP');
+      expect(notice).not.toContain('even year');
+    });
+
+    it('maps the cycle of a race summary and carries the sentence on both surfaces', async () => {
+      mockService.getElectionSummary.mockResolvedValueOnce({
+        count: 12,
+        receipts: 1,
+        disbursements: 1,
+        independent_expenditures: 1,
+      });
+
+      const result = await runToolContract(lookupElectionsTool, {
+        mode: 'summary',
+        office: 'S',
+        cycle: 2023,
+        state: 'GA',
+      });
+
+      expect(mockService.getElectionSummary.mock.calls[0]![0]).toMatchObject({ cycle: 2024 });
+      const structured = result.structuredContent as {
+        notice?: string;
+        search_criteria: Record<string, unknown>;
+      };
+      expect(structured.notice).toBe(MAPPED_2023);
+      expect(structured.search_criteria).toMatchObject({ cycle: 2024 });
+      expect(text(result.content)).toContain(MAPPED_2023);
+    });
+
+    it('sends an even cycle unchanged, with no mapping sentence', async () => {
+      mockService.searchElections.mockResolvedValueOnce({
+        pagination: { ...PAGE, count: 1 },
+        results: [{ candidate_name: 'OSSOFF, T. JONATHAN', candidate_id: 'S8GA00180' }],
+      });
+
+      const result = await runToolContract(lookupElectionsTool, {
+        office: 'S',
+        cycle: 2024,
+        state: 'GA',
+      });
+
+      expect(mockService.searchElections.mock.calls[0]![0]).toMatchObject({ cycle: 2024 });
+      expect((result.structuredContent as { notice?: string }).notice).toBeUndefined();
+      expect(text(result.content)).not.toContain('maps to');
+    });
+
+    it('says an odd year maps to its even cycle in the cycle description', () => {
+      const description = lookupElectionsTool.input.shape.cycle.description ?? '';
+      expect(description).toContain('an odd year maps to the even cycle that contains it');
+      expect(description).not.toMatch(/even years? only/i);
+    });
+
+    it('names the mapping sentence in the notice description', () => {
+      expect(lookupElectionsTool.enrichment?.notice?.description).toContain('odd cycle');
+    });
+  });
+
+  /**
+   * `/elections/search/` treats office as optional: given only a ZIP it locates
+   * every race covering it, the presidential race included in a presidential cycle.
+   */
+  describe('ZIP search without office', () => {
+    const text = (blocks: unknown) =>
+      (blocks as ContentBlock[])
+        .map((block) => (block.type === 'text' ? block.text : ''))
+        .join('\n');
+
+    it.each([
+      [
+        2026,
+        [
+          { cycle: 2026, district: '00', office: 'S', state: 'GA' },
+          { cycle: 2026, district: '05', office: 'H', state: 'GA' },
+        ],
+        ['Senate 2026', 'House 2026'],
+      ],
+      [
+        2024,
+        [
+          { cycle: 2024, district: '00', office: 'P', state: 'US' },
+          { cycle: 2024, district: '05', office: 'H', state: 'GA' },
+        ],
+        ['President 2024', 'House 2024'],
+      ],
+    ] as const)(
+      'lists every race covering the ZIP in %s, sending no office, on both surfaces',
+      async (cycle, rows, headings) => {
+        mockService.searchElectionsByZip.mockResolvedValueOnce({
+          pagination: { page: 1, pages: 1, count: rows.length, per_page: 20 },
+          results: rows,
+        });
+
+        const result = await runToolContract(lookupElectionsTool, { zip: '30303', cycle });
+
+        expect(result.isError).toBeFalsy();
+        const sent = mockService.searchElectionsByZip.mock.calls[0]![0];
+        expect(sent).toMatchObject({ zip: '30303', cycle, page: 1, per_page: 20 });
+        expect(sent).not.toHaveProperty('office');
+        expect(mockService.searchElections).not.toHaveBeenCalled();
+        const structured = result.structuredContent as {
+          results: unknown[];
+          search_criteria: Record<string, unknown>;
+          totalCount: number;
+        };
+        expect(structured.results).toEqual(rows);
+        expect(structured.totalCount).toBe(2);
+        expect(structured.search_criteria).toEqual({ mode: 'search', cycle, zip: '30303' });
+        for (const heading of headings) expect(text(result.content)).toContain(heading);
+      },
+    );
+
+    it('accepts a ZIP search without office at the schema', () => {
+      expect(lookupElectionsTool.input.safeParse({ zip: '30303', cycle: 2026 }).success).toBe(true);
+    });
+
+    it.each([
+      ['a search without zip', { cycle: 2026, state: 'GA' }, 'search'],
+      ['a summary', { mode: 'summary', cycle: 2026, state: 'GA' }, 'summary'],
+    ] as const)(
+      'fails missing_office on %s before any request, on both surfaces',
+      async (_label, input, mode) => {
+        const result = await runToolContract(lookupElectionsTool, input);
+
+        expect(result.isError).toBe(true);
+        const hint = declaredRecovery(lookupElectionsTool, 'missing_office');
+        const error = (
+          result.structuredContent as {
+            error: { code: number; data: Record<string, unknown> };
+          }
+        ).error;
+        expect(error.code).toBe(JsonRpcErrorCode.ValidationError);
+        expect(error.data).toMatchObject({ reason: 'missing_office', mode, recovery: { hint } });
+        expect(text(result.content)).toContain('missing_office');
+        expect(text(result.content)).toContain(hint);
+        expect(mockService.searchElections).not.toHaveBeenCalled();
+        expect(mockService.searchElectionsByZip).not.toHaveBeenCalled();
+        expect(mockService.getElectionSummary).not.toHaveBeenCalled();
+      },
+    );
+
+    it('names office and the ZIP search in the missing_office recovery', () => {
+      const hint = declaredRecovery(lookupElectionsTool, 'missing_office');
+      expect(hint).toContain('office');
+      expect(hint).toContain('zip');
+    });
+
+    it('keeps summary_does_not_support_zip for a summary given a zip and no office', async () => {
+      const err = await contractFailure(lookupElectionsTool, {
+        mode: 'summary',
+        cycle: 2026,
+        zip: '30303',
+      });
+
+      expect(err.data).toMatchObject({ reason: 'summary_does_not_support_zip' });
+      expect(mockService.getElectionSummary).not.toHaveBeenCalled();
+    });
+
+    it('tells an office-narrowed ZIP search that matched nothing it can omit office', async () => {
+      mockService.searchElectionsByZip.mockResolvedValueOnce({
+        pagination: { page: 1, pages: 0, count: 0, per_page: 20 },
+        results: [],
+      });
+
+      const result = await runToolContract(lookupElectionsTool, {
+        office: 'P',
+        cycle: 2026,
+        zip: '30303',
+      });
+
+      const notice = (result.structuredContent as { notice?: string }).notice ?? '';
+      expect(notice).toContain('No election races found for this ZIP');
+      expect(notice).toContain('omit office');
+      expect(text(result.content)).toContain(notice);
+    });
+
+    it('leaves the omit-office clause off a ZIP search that named no office', async () => {
+      mockService.searchElectionsByZip.mockResolvedValueOnce({
+        pagination: { page: 1, pages: 0, count: 0, per_page: 20 },
+        results: [],
+      });
+
+      const result = await runToolContract(lookupElectionsTool, { cycle: 2026, zip: '00901' });
+
+      const notice = (result.structuredContent as { notice?: string }).notice ?? '';
+      expect(notice).toContain('No election races found for this ZIP');
+      expect(notice).not.toContain('omit office');
+    });
+
+    it.each([
+      ['an office-narrowed', { office: 'P' as const, cycle: 2026, zip: '30303' }, true],
+      ['an office-free', { cycle: 2026, zip: '00901' }, false],
+    ])(
+      'gives %s ZIP search that matched nothing a ZIP hint in content[], never a state/district one',
+      async (_label, input, namesOffice) => {
+        mockService.searchElectionsByZip.mockResolvedValueOnce({
+          pagination: { page: 1, pages: 0, count: 0, per_page: 20 },
+          results: [],
+        });
+
+        const result = await runToolContract(lookupElectionsTool, input);
+
+        const body = text(result.content);
+        expect(body).toContain('Verify the ZIP code is a valid US ZIP');
+        expect(body).not.toContain('Verify the state code');
+        expect(body.includes('omit office to list every race covering it')).toBe(namesOffice);
+      },
+    );
+
+    it('says in the office, zip, and mode descriptions when office may be omitted', () => {
+      const { office, zip, mode } = lookupElectionsTool.input.shape;
+      expect(office.description).toContain('omit');
+      expect(office.description).toContain('zip');
+      expect(zip.description).toContain('office');
+      expect(mode.description).toContain('office');
     });
   });
 });

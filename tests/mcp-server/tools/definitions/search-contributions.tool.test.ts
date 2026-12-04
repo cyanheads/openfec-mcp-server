@@ -38,6 +38,7 @@ vi.mock('@/services/openfec/openfec-service.js', async (importOriginal) => ({
 import { searchContributions } from '@/mcp-server/tools/definitions/search-contributions.tool.js';
 import { cursorQuery, encodeCursor } from '@/services/openfec/openfec-service.js';
 import { contractFailure, declaredRecovery } from './contract-failure.js';
+import { asParsed, HOSTILE_HEADER, readBack } from './markdown-readback.js';
 
 const PAGE = { page: 1, pages: 1, count: 0, per_page: 20 };
 
@@ -750,6 +751,21 @@ describe('searchContributions', () => {
   });
 
   describe('format', () => {
+    it('reads the upstream contributor name in a row header back exactly', () => {
+      const blocks = searchContributions.format!({
+        results: [{ contributor_name: HOSTILE_HEADER, memo_code: 'X' }],
+        mode: 'itemized',
+        next_cursor: null,
+        count: 1,
+        search_criteria: {},
+      });
+
+      const parsed = readBack(formatText(blocks));
+      expect(parsed.lines).toContain(`${asParsed(HOSTILE_HEADER)} · memo entry`);
+      expect(parsed.html).toEqual([]);
+      expect(parsed.links).toEqual([]);
+    });
+
     it('renders itemized results with donor info', () => {
       const blocks = searchContributions.format!({
         results: [contributionRecord()],
@@ -1484,6 +1500,83 @@ describe('searchContributions', () => {
         'election_full',
       );
       expect(structured.search_criteria).not.toHaveProperty('election_full');
+    });
+  });
+
+  describe('odd cycle', () => {
+    const MAPPING =
+      'Cycle 2023 maps to 2024: FEC cycles are named for their even closing year, and 2024 covers January 2023 – December 2024.';
+
+    /** OpenFEC answers an odd two_year_transaction_period with a 422. */
+    it('searches itemized rows in the even cycle containing an odd year and binds the cursor to it', async () => {
+      mockService.searchContributions.mockResolvedValueOnce(seekPage([]));
+
+      const { structured, text } = await callContract({ committee_id: 'C00703975', cycle: 2023 });
+
+      const [params, query] = mockService.searchContributions.mock.calls[0]!;
+      expect(params.two_year_transaction_period).toBe(2024);
+      expect(query).toEqual({
+        scope: 'openfec_search_contributions',
+        args: { mode: 'itemized', committee_id: 'C00703975', cycle: '2024' },
+      });
+      expect(structured.search_criteria).toMatchObject({ cycle: 2024 });
+      expect(structured.notice).toBe(
+        `${MAPPING} No itemized contributions matched. Try a different cycle or broaden name/employer filters.`,
+      );
+      expect(text).toContain(MAPPING);
+    });
+
+    it.each([2023, 2024])(
+      'resumes a cursor issued for cycle 2023 when re-sent with cycle %i',
+      async (cycle) => {
+        mockService.searchContributions
+          .mockResolvedValueOnce(seekPage([contributionRecord()]))
+          .mockResolvedValueOnce(seekPage([contributionRecord()]));
+        await callContract({ committee_id: 'C00703975', cycle: 2023 });
+        const issued = encodeCursor(
+          { last_index: '999' },
+          mockService.searchContributions.mock.calls[0]![1],
+        );
+
+        await callContract({ committee_id: 'C00703975', cycle, cursor: issued });
+
+        expect(mockService.searchContributions.mock.calls[1]![0]).toMatchObject({
+          last_index: '999',
+          two_year_transaction_period: 2024,
+        });
+      },
+    );
+
+    it('aggregates the even cycle containing an odd year', async () => {
+      mockService.getContributionAggregates.mockResolvedValueOnce(
+        aggregatePage([aggregateRecord()]),
+      );
+
+      const { structured, text } = await callContract({
+        mode: 'by_size',
+        committee_id: 'C00703975',
+        cycle: 2023,
+      });
+
+      expect(mockService.getContributionAggregates.mock.calls[0]![1]).toMatchObject({
+        cycle: 2024,
+      });
+      expect(structured.search_criteria).toMatchObject({ cycle: 2024 });
+      expect(structured.notice).toBe(MAPPING);
+      expect(text).toContain(MAPPING);
+    });
+
+    it('searches an even cycle as sent, with no notice', async () => {
+      mockService.searchContributions.mockResolvedValueOnce(seekPage([contributionRecord()]));
+
+      const { structured, text } = await callContract({ committee_id: 'C00703975', cycle: 2024 });
+
+      expect(mockService.searchContributions.mock.calls[0]![0].two_year_transaction_period).toBe(
+        2024,
+      );
+      expect(structured.search_criteria).toMatchObject({ cycle: 2024 });
+      expect(structured).not.toHaveProperty('notice');
+      expect(text).not.toContain('maps to');
     });
   });
 });

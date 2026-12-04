@@ -38,6 +38,7 @@ vi.mock('@/services/openfec/openfec-service.js', async (importOriginal) => ({
 
 import { searchLegal as searchLegalTool } from '@/mcp-server/tools/definitions/search-legal.tool.js';
 import { contractFailure, declaredRecovery } from './contract-failure.js';
+import { asParsed, HOSTILE_TEXT, MULTI_LINE_TEXT, readBack } from './markdown-readback.js';
 
 /** Narrows the first `format()` block to its text payload. */
 const formatText = (blocks: ContentBlock[]): string => {
@@ -1226,7 +1227,12 @@ describe('searchLegalTool', () => {
         'contact Robert Knop <rknop@fec.gov> about the contribution',
         'We > would not accept AT&T or &amp; as written',
       ]);
-      for (const h of highlights) expect(text).toContain(h);
+      /** content[] carries each one encoded, and a CommonMark parse reads it back as written. */
+      const parsed = readBack(text);
+      expect(parsed.blocks.filter((b) => b.listDepth === 1).map((b) => b.lines)).toEqual(
+        highlights.map((h) => [h]),
+      );
+      expect(parsed.links).toEqual([]);
     });
 
     it('normalizes every highlight it keeps and still stops at three', async () => {
@@ -1275,13 +1281,13 @@ describe('searchLegalTool', () => {
         'If a committee receives a contribution that \nappears to be prohibited',
       ]);
       expect(text).toContain(
-        '  highlights:\n  - under reported 10,000\n    • Contribution reported but did not clear bank\n  - If a committee receives a contribution that \n    appears to be prohibited\n',
+        '  highlights:\n  - under reported 10,000\\\n    • Contribution reported but did not clear bank\n  - If a committee receives a contribution that&#32;\\\n    appears to be prohibited\n',
       );
     });
 
     it('renders a single highlight that spans lines as a one-item list', async () => {
       const { text } = await runHighlights(['one <em>match</em>\nwrapped']);
-      expect(text).toContain('  highlights:\n  - one match\n    wrapped\n');
+      expect(text).toContain('  highlights:\n  - one match\\\n    wrapped\n');
     });
 
     it('leaves a non-string highlight entry untouched', async () => {
@@ -1395,7 +1401,7 @@ describe('searchLegalTool', () => {
         .results;
       expect(doc?.commission_votes).toEqual(votes);
       expect(contentText(result)).toContain(
-        '**8309** — Oklahoma Leadership Council\n  commission_votes:\n  - 2025-04-29T00:00:00 — The Commission decided by a vote of 4-0 to take the following actions in MUR 8309:\n\n    1. Accept the signed Conciliation Agreement, as recommended in the Memorandum to the Commission dated April 3, 2025.\n  - 2024-08-27T00:00:00 — The Commission failed by a vote of 3-3 to:\n\n    a. Open a MUR.\n\n  doc_id: mur_8309',
+        '**8309** — Oklahoma Leadership Council\n  commission_votes:\n  - 2025-04-29T00:00:00 — The Commission decided by a vote of 4-0 to take the following actions in MUR 8309:\\\n    \\\n    1\\. Accept the signed Conciliation Agreement, as recommended in the Memorandum to the Commission dated April 3, 2025.\n  - 2024-08-27T00:00:00 — The Commission failed by a vote of 3-3 to:\\\n    \\\n    a. Open a MUR.\n\n  doc_id: mur_8309',
       );
     });
 
@@ -1579,6 +1585,129 @@ describe('searchLegalTool', () => {
       });
 
       expect(formatText(blocks)).toContain('No results found');
+    });
+  });
+
+  /**
+   * `content[]` carries what `structuredContent` does: under a CommonMark
+   * parse every upstream string reads back as itself — highlights holding raw
+   * HTML or an e-mail address in angle brackets included — while the
+   * structured results stay exactly as the search returns them.
+   */
+  describe('content[] read-back', () => {
+    /** The two live searches the escaping was found on, as the tool returned them. */
+    const REPRO = JSON.parse(
+      readFileSync(
+        new URL('../../../fixtures/legal-markup-highlights.json', import.meta.url),
+        'utf8',
+      ),
+    ) as Record<'href' | 'gmail', Array<Record<string, unknown>>>;
+
+    const runRepro = async (records: Array<Record<string, unknown>>, args: object) => {
+      mockService.searchLegal.mockResolvedValueOnce({
+        results: structuredClone(records),
+        totalCount: records.length,
+      });
+      const result = await runToolContract(searchLegalTool, args);
+      expect(result.isError).toBeFalsy();
+      const structured = result.structuredContent as { results: Array<Record<string, unknown>> };
+      return { structured, parsed: readBack(contentText(result)) };
+    };
+
+    it.each([
+      ['href', { query: 'href', hits_returned: 50 }, 10],
+      ['gmail', { query: 'gmail.com', type: 'murs' }, 40],
+    ] as const)(
+      'reads every highlight of the %s search back equal to structuredContent, with no HTML token',
+      async (search, args, count) => {
+        const records = REPRO[search];
+        const { structured, parsed } = await runRepro(records, args);
+
+        expect(structured.results).toStrictEqual(records);
+        const highlights = structured.results.flatMap((r) => r.highlights as string[]);
+        expect(highlights).toHaveLength(count);
+        /** A lone one-line highlight sits on its key line; otherwise each is a list item. */
+        const readBackHighlights = structured.results.flatMap((r) => {
+          const own = r.highlights as string[];
+          if (own.length === 1 && !/[\r\n]/.test(own[0]!)) {
+            return parsed.lines.includes(`highlights: ${own[0]!}`) ? own : [];
+          }
+          return own.filter((h) =>
+            parsed.blocks.some((b) => b.listDepth === 1 && b.lines.join('\n') === asParsed(h)),
+          );
+        });
+        expect(readBackHighlights).toEqual(highlights);
+        expect(parsed.html).toEqual([]);
+        /** The only links are the record pages; an archived MUR carries none. */
+        expect(parsed.links.map((link) => link.href)).toEqual(
+          structured.results.flatMap((r) => (typeof r.url === 'string' ? [r.url] : [])),
+        );
+      },
+    );
+
+    it('keeps AO 1998-22 and MUR 6658 free of HTML tokens', async () => {
+      for (const no of ['1998-22', '6658']) {
+        const record = REPRO.href.find((r) => r.no === no)!;
+        const { parsed } = await runRepro([record], { query: 'href' });
+        expect(parsed.html).toEqual([]);
+      }
+    });
+
+    it("keeps MUR 8272's address in its brackets, not a link", async () => {
+      const record = REPRO.gmail.find((r) => r.no === '8272')!;
+      const { parsed } = await runRepro([record], { query: 'gmail.com', type: 'murs' });
+      expect(
+        parsed.lines.some((line) => line.includes('Stephanie Luiz <stephanie@terrisa2024.com>')),
+      ).toBe(true);
+      expect(parsed.links.map((link) => link.href)).toEqual([record.url]);
+    });
+
+    it.each(HOSTILE_TEXT)(
+      'reads a result header and its type heading back exactly: %j',
+      (value) => {
+        const blocks = searchLegalTool.format!({
+          results: [
+            { document_type: 'mur', no: value, name: value },
+            { document_type: value, no: '1', name: 'Unlabeled' },
+          ],
+          total_count: 2,
+          search_criteria: { query: value },
+        });
+        const parsed = readBack(formatText(blocks));
+
+        expect(parsed.lines).toContain(`${value} — ${value}`);
+        expect(parsed.blocks.filter((b) => b.type === 'heading').map((b) => b.lines)).toEqual([
+          ['Matter Under Review (MUR)'],
+          [value],
+        ]);
+        expect(parsed.lines).toContain(`Search criteria: query=${value}`);
+        expect(parsed.html).toEqual([]);
+      },
+    );
+
+    it('heads a document_type named for an Object prototype member by that name', () => {
+      const text = formatText(
+        searchLegalTool.format!({
+          results: [{ document_type: 'constructor', no: '1' }],
+          total_count: 1,
+          search_criteria: { query: 'x' },
+        }),
+      );
+      expect(readBack(text).blocks[0]).toMatchObject({ type: 'heading', lines: ['constructor'] });
+    });
+
+    it('keeps a result name that spans lines on its header line', () => {
+      const parsed = readBack(
+        formatText(
+          searchLegalTool.format!({
+            results: [{ document_type: 'mur', no: '1', name: MULTI_LINE_TEXT, status: 'x' }],
+            total_count: 1,
+            search_criteria: { query: 'x' },
+          }),
+        ),
+      );
+      expect(parsed.lines).toContain(`1 — ${asParsed(MULTI_LINE_TEXT)}`);
+      expect(parsed.lines).toContain('status: x');
     });
   });
 

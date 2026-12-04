@@ -191,7 +191,7 @@ describe('API key not present in tool output', () => {
       new Error('FEC request failed (api_key=REDACTED) Status: 403'),
     );
 
-    const ctx = createMockContext();
+    const ctx = createMockContext({ errors: searchFilings.errors });
     let caught: Error | undefined;
     try {
       await searchFilings.handler(input, ctx);

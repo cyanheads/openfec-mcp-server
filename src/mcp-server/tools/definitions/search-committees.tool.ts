@@ -10,6 +10,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { getOpenFecService } from '@/services/openfec/openfec-service.js';
 import type { FecParams } from '@/services/openfec/types.js';
 import { validatePartyCode, validateStateCode } from './utils/code-validators.js';
+import { toEvenCycle } from './utils/election-cycle.js';
 import {
   buildSearchCriteria,
   describeExhaustedPosition,
@@ -18,6 +19,7 @@ import {
   formatEmptyResult,
   formatExhaustedResult,
   formatSearchCriteria,
+  headerText,
   PaginationSchema,
   renderRecord,
   SearchCriteriaSchema,
@@ -25,6 +27,16 @@ import {
   toPagination,
 } from './utils/format-helpers.js';
 import { validateCandidateId, validateCommitteeId } from './utils/id-validators.js';
+
+/** Fields a committee's record header shows, left out of its field lines. */
+const HEADER_KEYS: ReadonlySet<string> = new Set(['committee_id', 'name']);
+
+/** A committee's record header, `**NAME** (ID)` or whichever of the two it has, encoded for one line. */
+function committeeHeader(committee: Record<string, unknown>): string {
+  const id = str(committee, 'committee_id');
+  const name = str(committee, 'name');
+  return `**${headerText(name || id)}**${name && id ? ` (${headerText(id)})` : ''}`;
+}
 
 const DIRECT_ID_INPUTS = ['committee_id'] as const;
 const SEARCH_ONLY_INPUTS = [
@@ -93,7 +105,10 @@ export const searchCommittees = tool('openfec_search_committees', {
       .describe(
         "Committee designation. A (authorized), B (lobbyist PAC), D (leadership PAC), J (joint fundraiser), P (principal campaign), U (unauthorized). Matches each committee's current designation only, even with cycle set — a past principal committee since redesignated drops out of P. For a candidate's principal committee in a given cycle, use openfec_lookup_elections (mode: search) and read candidate_pcc_id.",
       ),
-    cycle: z.number().optional().describe('Two-year election cycle (even year).'),
+    cycle: z
+      .number()
+      .optional()
+      .describe('Two-year election cycle; an odd year maps to the even cycle that contains it.'),
     treasurer_name: z.string().optional().describe('Full-text treasurer name search.'),
     page: z
       .number()
@@ -130,12 +145,14 @@ export const searchCommittees = tool('openfec_search_committees', {
       .string()
       .optional()
       .describe(
-        'Guidance when the response carries no committees: how to broaden a search that matched nothing, or which requested position ran out when committees did match.',
+        'Guidance when the response needs context: which even cycle an odd cycle input mapped to, how to broaden a search that matched nothing, or which requested position ran out when committees did match.',
       ),
   },
 
   async handler(input, ctx) {
     const fec = getOpenFecService();
+    /** Upstream answers an odd cycle with no rows, so the search uses the even cycle containing it. */
+    const { cycle, notice: cycleNotice } = toEvenCycle(input.cycle);
 
     if (input.committee_id) validateCommitteeId(input.committee_id);
     if (input.candidate_id) validateCandidateId(input.candidate_id);
@@ -172,14 +189,14 @@ export const searchCommittees = tool('openfec_search_committees', {
         party: input.party,
         committee_type: input.committee_type,
         designation: input.designation,
-        cycle: input.cycle,
+        cycle,
         treasurer_name: input.treasurer_name,
         page,
         per_page: perPage,
       };
-      ctx.log.info('Searching committees', { query: input.query, state: input.state });
+      ctx.log.info('Searching committees', { query: input.query, state: input.state, cycle });
       result = await fec.searchCommittees(params, ctx);
-      effectiveCriteria = buildSearchCriteria({ ...input, page, per_page: perPage });
+      effectiveCriteria = buildSearchCriteria({ ...input, cycle, page, per_page: perPage });
     }
 
     if (input.committee_id && result.results.length === 0) {
@@ -189,14 +206,17 @@ export const searchCommittees = tool('openfec_search_committees', {
     }
 
     ctx.enrich.total(result.pagination.count);
+    /** `notice` is last-wins, so every sentence this page earns goes out in one call. */
+    const notices = cycleNotice ? [cycleNotice] : [];
     const exhausted = exhaustedPage(result.pagination, result.results.length);
     if (exhausted) {
-      ctx.enrich.notice(describeExhaustedPosition(exhausted));
+      notices.push(describeExhaustedPosition(exhausted));
     } else if (result.results.length === 0) {
-      ctx.enrich.notice(
+      notices.push(
         'No committees matched. Try a partial name, remove type/designation filters, or search by candidate_id to find linked committees.',
       );
     }
+    if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
 
     return {
       committees: result.results,
@@ -215,13 +235,9 @@ export const searchCommittees = tool('openfec_search_committees', {
       );
     }
 
-    const headerKeys = new Set(['committee_id', 'name']);
-
     const lines = result.committees.map((c) => {
-      const id = str(c, 'committee_id');
-      const name = str(c, 'name');
-      const header = `**${name || id}**${name && id ? ` (${id})` : ''}`;
-      const fields = renderRecord(c, headerKeys);
+      const header = committeeHeader(c);
+      const fields = renderRecord(c, HEADER_KEYS);
       return fields ? `${header}\n${fields}` : header;
     });
 

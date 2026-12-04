@@ -10,10 +10,12 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { getOpenFecService, LEGAL_DOC_TYPES } from '@/services/openfec/openfec-service.js';
 import {
   buildSearchCriteria,
   formatSearchCriteria,
+  headerText,
   type RecordFieldRenderer,
   renderRecord,
   SearchCriteriaSchema,
@@ -111,20 +113,25 @@ type WithheldArray = NonNullable<LegalDocumentOutput['withheld']>[number];
 /** A run of one array's entries, from `offset`, with where the next run starts. */
 type ArraySlice = NonNullable<LegalDocumentOutput['slice']>;
 
+/** The legal rendering of field `key`, when it has one; a field named for an `Object` prototype member has none. */
+const legalRenderer = (key: string): RecordFieldRenderer | undefined =>
+  Object.hasOwn(LEGAL_FIELD_RENDERERS, key) ? LEGAL_FIELD_RENDERERS[key] : undefined;
+
 /**
  * Field renderers for one entry: a field's legal rendering where it has one,
- * and any text of it that spans lines as a list item under its key, so a line
- * that reads as a list marker ("1. Accept…") or follows a blank line stays
- * inside that field.
+ * and any text of it that spans lines as a list item under its key, so the
+ * entry's further fields read as fields of their own after it.
  */
 function entryRenderers(entry: LegalRecord): Record<string, RecordFieldRenderer> {
   return Object.fromEntries(
     Object.keys(entry).map((key): [string, RecordFieldRenderer] => [
       key,
       (value) => {
-        const rendered = LEGAL_FIELD_RENDERERS[key]?.(value);
+        const rendered = legalRenderer(key)?.(value);
         if (rendered != null) return rendered.startsWith('\n') ? rendered : block([rendered]);
-        return typeof value === 'string' && value !== '' ? block([value]) : null;
+        return typeof value === 'string' && value !== ''
+          ? block([escapeMarkdownInline(value)])
+          : null;
       },
     ]),
   );
@@ -139,8 +146,10 @@ function entryRenderers(entry: LegalRecord): Record<string, RecordFieldRenderer>
  */
 function renderEntry(array: string, entry: unknown, position: number): string {
   const marker = `${position}. `;
-  if (typeof entry !== 'object' || entry === null) return listItem(marker, String(entry));
-  const compact = SECTION_KEYS.has(array) ? null : LEGAL_FIELD_RENDERERS[array]?.([entry]);
+  if (typeof entry !== 'object' || entry === null) {
+    return listItem(marker, escapeMarkdownInline(String(entry)));
+  }
+  const compact = SECTION_KEYS.has(array) ? null : legalRenderer(array)?.([entry]);
   if (compact) return listItem(marker, compact);
   const record = entry as LegalRecord;
   const fields = renderRecord(record, undefined, entryRenderers(record));
@@ -159,8 +168,9 @@ function formatSection(key: string, value: unknown): string[] {
 /** The `content[]` text for a result, every arm rendered on its own presence. */
 function formatText(result: LegalDocumentOutput): string {
   const doc = result.document;
-  const number = legalDocumentNumber(doc);
-  const heading = [number && `**${number}**`, legalDocumentTitle(doc)].filter(Boolean).join(' — ');
+  const number = headerText(legalDocumentNumber(doc));
+  const title = headerText(legalDocumentTitle(doc));
+  const heading = [number && `**${number}**`, title].filter(Boolean).join(' — ');
   const lines: string[] = [heading || '**Legal document**'];
 
   const scalars = renderRecord(doc, SECTION_KEYS, LEGAL_FIELD_RENDERERS);
@@ -172,20 +182,22 @@ function formatText(result: LegalDocumentOutput): string {
       [
         '### Arrays held back by the response budget',
         ...result.withheld.map(
-          (w) => `- ${w.array} — ${w.count} entries, ${w.bytes.toLocaleString('en-US')} bytes`,
+          (w) =>
+            `- ${headerText(w.array)} — ${w.count} entries, ${w.bytes.toLocaleString('en-US')} bytes`,
         ),
-        'Re-call with array set to one of these names, and offset 0, to page through its entries.',
       ].join('\n'),
+      'Re-call with array set to one of these names, and offset 0, to page through its entries.',
     );
   }
 
   if (result.slice) {
     const { array, offset, total, next_offset, entries } = result.slice;
+    const name = headerText(array);
     const range =
       entries.length > 0
         ? `entries ${offset + 1}–${offset + entries.length} of ${total} (offset ${offset})`
         : `no entries at offset ${offset} of ${total}`;
-    lines.push(`### ${array} — ${range}`);
+    lines.push(`### ${name} — ${range}`);
     if (entries.length > 0) {
       lines.push(
         entries.map((entry, index) => renderEntry(array, entry, offset + index + 1)).join('\n'),
@@ -193,8 +205,8 @@ function formatText(result: LegalDocumentOutput): string {
     }
     lines.push(
       next_offset === undefined
-        ? `_End of ${array}._`
-        : `_Continue with array ${array} and offset ${next_offset}._`,
+        ? `_End of ${name}._`
+        : `_Continue with array ${name} and offset ${next_offset}._`,
     );
   }
 
@@ -225,14 +237,26 @@ function arrayCharge(key: string, value: unknown[]): number {
 }
 
 /**
+ * A notice as the `content[]` trailer quotes it: Markdown-encoded, since a
+ * notice can name the caller's array, and every line quoted, so the whole
+ * notice stays inside the quote. `structuredContent` carries it raw.
+ */
+const quoteNotice = (notice: string): string =>
+  escapeMarkdownInline(notice)
+    .split('\n')
+    .map((line) => `> ${line}`)
+    .join('\n');
+
+/**
  * Bytes a response occupies before any array content: the larger surface for
- * the envelope given, with the enrichment it will carry.
+ * the envelope given, with the enrichment it will carry, its notice counted
+ * as the trailer renders it.
  */
 function envelopeBytes(output: LegalDocumentOutput, attached: number, notice: string): number {
   return Math.max(
     utf8Bytes(JSON.stringify({ ...output, attachedDocumentCount: attached, notice })),
     utf8Bytes(formatText(output)) +
-      enrichmentTrailerBytes([`**Attached documents:** ${attached}`, `> ${notice}`]),
+      enrichmentTrailerBytes([`**Attached documents:** ${attached}`, quoteNotice(notice)]),
   );
 }
 
@@ -318,6 +342,7 @@ export const getLegalDocument = tool('openfec_get_legal_document', {
 
   enrichmentTrailer: {
     attachedDocumentCount: { label: 'Attached documents' },
+    notice: { render: quoteNotice },
   },
 
   async handler(input, ctx) {
