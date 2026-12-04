@@ -41,14 +41,15 @@ const QUERY: CursorQuery = { scope: 'openfec_search_contributions', args: {} };
 
 const mockFetch = vi.mocked(fetchWithTimeout);
 
-const pageEnvelope = <T>(results: T[], count = 1) => ({
-  json: () =>
-    Promise.resolve({
-      api_version: '1.0',
-      pagination: { count, page: 1, pages: 1, per_page: 20 },
-      results,
-    }),
-});
+/** A `fetchWithTimeout` answer whose body is `body` serialized, read with `text()` as the service reads it. */
+const jsonBody = (body: unknown) => ({ text: () => Promise.resolve(JSON.stringify(body)) });
+
+const pageEnvelope = <T>(results: T[], count = 1) =>
+  jsonBody({
+    api_version: '1.0',
+    pagination: { count, page: 1, pages: 1, per_page: 20 },
+    results,
+  });
 
 /** The JSON error body OpenFEC itself returns for an unknown record. */
 const apiNotFound = () =>
@@ -68,14 +69,12 @@ const seekEnvelope = <T>(
   results: T[],
   lastIndexes: Record<string, string> | undefined,
   count = 1,
-) => ({
-  json: () =>
-    Promise.resolve({
-      api_version: '1.0',
-      pagination: { count, per_page: 20, last_indexes: lastIndexes },
-      results,
-    }),
-});
+) =>
+  jsonBody({
+    api_version: '1.0',
+    pagination: { count, per_page: 20, last_indexes: lastIndexes },
+    results,
+  });
 
 describe('getCandidateCommittees', () => {
   let svc: OpenFecService;
@@ -236,8 +235,6 @@ describe('searchCoordinatedExpenditures', () => {
 describe('getLegalDocument', () => {
   let svc: OpenFecService;
   let ctx: ReturnType<typeof createMockContext>;
-
-  const jsonBody = (body: unknown) => ({ json: () => Promise.resolve(body) });
 
   beforeEach(() => {
     svc = new OpenFecService();
@@ -546,6 +543,54 @@ describe('outbound parameter-name guard', () => {
     ['/election-dates/', { state: 'CA' }, 'state'],
   ] as const)('rejects %s from %s', (path, params, field) => {
     expect(() => assertKnownParams(path, params)).toThrow(field);
+  });
+
+  it('accepts every name /filings/ declares', () => {
+    expect(() =>
+      assertKnownParams('/filings/', {
+        page: 1,
+        per_page: 20,
+        committee_type: 'P',
+        cycle: 2024,
+        is_amended: false,
+        most_recent: true,
+        report_type: 'YE',
+        request_type: '1',
+        document_type: 'F',
+        beginning_image_number: '202401319620000001',
+        report_year: 2024,
+        min_receipt_date: '2024-01-01',
+        max_receipt_date: '2024-12-31',
+        form_type: ['F3P', 'F6'],
+        state: 'CA',
+        district: '14',
+        office: 'P',
+        party: 'DEM',
+        filer_type: 'e-file',
+        file_number: 1841738,
+        primary_general_indicator: 'G',
+        amendment_indicator: 'N',
+        form_category: 'REPORT',
+        q_filer: 'HARRIS',
+        sort: '-receipt_date',
+        sort_hide_null: false,
+        sort_null_only: false,
+        sort_nulls_last: true,
+        committee_id: 'C00703975',
+        candidate_id: 'P00009423',
+      }),
+    ).not.toThrow();
+  });
+
+  it.each([
+    ['filer_name', { filer_name: 'HARRIS' }],
+    ['q', { q: 'HARRIS' }],
+    ['min_date', { min_date: '2024-01-01' }],
+  ])('rejects %s aimed at /filings/ before any request', async (field, params) => {
+    await expect(svc.searchFilings({ committee_id: 'C00703975', ...params }, ctx)).rejects.toThrow(
+      new RegExp(`/filings/ with parameter\\(s\\) it does not accept: ${field}\\.`),
+    );
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   it('accepts every name /schedules/schedule_e/by_candidate/ declares', () => {

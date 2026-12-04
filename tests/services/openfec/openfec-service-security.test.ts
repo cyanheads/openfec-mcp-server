@@ -35,6 +35,9 @@ const QUERY: CursorQuery = { scope: 'openfec_search_contributions', args: {} };
 
 const mockFetch = vi.mocked(fetchWithTimeout);
 
+/** A `fetchWithTimeout` answer whose body is `body` serialized, read with `text()` as the service reads it. */
+const jsonBody = (body: unknown) => ({ text: () => Promise.resolve(JSON.stringify(body)) });
+
 describe('API key security', () => {
   let svc: OpenFecService;
   let ctx: ReturnType<typeof createMockContext>;
@@ -343,28 +346,22 @@ describe('envelope validation', () => {
   });
 
   it('throws on array response (not an object)', async () => {
-    mockFetch.mockResolvedValueOnce({ json: () => Promise.resolve([1, 2, 3]) } as never);
+    mockFetch.mockResolvedValueOnce(jsonBody([1, 2, 3]) as never);
     await expect(svc.searchCandidates({}, ctx)).rejects.toThrow('unexpected response');
   });
 
   it('throws on string response', async () => {
-    mockFetch.mockResolvedValueOnce({
-      json: () => Promise.resolve('<html>503 Service Unavailable</html>'),
-    } as never);
+    mockFetch.mockResolvedValueOnce(jsonBody('<html>503 Service Unavailable</html>') as never);
     await expect(svc.searchCandidates({}, ctx)).rejects.toThrow('unexpected response');
   });
 
   it('throws on response missing results key', async () => {
-    mockFetch.mockResolvedValueOnce({
-      json: () => Promise.resolve({ pagination: { count: 0 } }),
-    } as never);
+    mockFetch.mockResolvedValueOnce(jsonBody({ pagination: { count: 0 } }) as never);
     await expect(svc.searchCandidates({}, ctx)).rejects.toThrow('unexpected response');
   });
 
   it('getElectionSummary throws when count field is missing', async () => {
-    mockFetch.mockResolvedValueOnce({
-      json: () => Promise.resolve({ receipts: 100 }),
-    } as never);
+    mockFetch.mockResolvedValueOnce(jsonBody({ receipts: 100 }) as never);
     await expect(svc.getElectionSummary({ office: 'president', cycle: 2024 }, ctx)).rejects.toThrow(
       'unexpected response',
     );

@@ -170,14 +170,14 @@ describe('committeeResource', () => {
     expect(mockService.getCommitteeTotals).not.toHaveBeenCalled();
   });
   describe('through the real service', () => {
-    const envelope = <T>(results: T[]) => ({
-      json: () =>
-        Promise.resolve({
-          api_version: '1.0',
-          pagination: { count: results.length, page: 1, pages: 1, per_page: 20 },
-          results,
-        }),
-    });
+    /** A `fetchWithTimeout` answer whose body is `body` serialized, read with `text()` as the service reads it. */
+    const jsonBody = (body: unknown) => ({ text: () => Promise.resolve(JSON.stringify(body)) });
+    const envelope = <T>(results: T[]) =>
+      jsonBody({
+        api_version: '1.0',
+        pagination: { count: results.length, page: 1, pages: 1, per_page: 20 },
+        results,
+      });
     const committee = { committee_id: 'C00703975', name: 'ACTBLUE', committee_type: 'N' };
 
     /** Route each request by path: the base record resolves, the totals leg gets `totals`. */
@@ -238,7 +238,7 @@ describe('committeeResource', () => {
     });
 
     it('fails the read when the totals leg returns an unrecognized envelope', async () => {
-      routeTotals(() => Promise.resolve({ json: () => Promise.resolve({ error: 'html' }) }));
+      routeTotals(() => Promise.resolve(jsonBody({ error: 'html' })));
 
       const ctx = createMockContext({ errors: committeeResource.errors });
       const params = paramsSchema.parse({ committee_id: 'C00703975' });

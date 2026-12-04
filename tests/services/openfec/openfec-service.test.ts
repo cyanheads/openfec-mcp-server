@@ -67,6 +67,9 @@ const mockWithRetry = vi.mocked(withRetry);
 /** Query identity used by the SEEK service tests below. */
 const QUERY: CursorQuery = { scope: 'openfec_search_contributions', args: {} };
 
+/** A `fetchWithTimeout` answer whose body is `body` serialized, read with `text()` as the service reads it. */
+const jsonBody = (body: unknown) => ({ text: () => Promise.resolve(JSON.stringify(body)) });
+
 /** Assert `fn` throws a ValidationError McpError carrying `reason`. */
 const expectCursorRejection = (fn: () => unknown, reason: string) => {
   let thrown: unknown;
@@ -149,6 +152,25 @@ describe('cursor encoding', () => {
     });
     const cursor = encodeCursor({ foo: 'bar' }, query);
     expect(JSON.parse(atob(cursor))).toEqual({ q: query, i: { foo: 'bar' } });
+  });
+
+  it.each([
+    ['a curly apostrophe', 'O’BRIEN'],
+    ['CJK text', '李明'],
+    ['a character outside the BMP', 'FUND 🇺🇸'],
+    ['Latin-1 accents', 'JOSÉ MUÑOZ'],
+  ])('round-trips caller arguments carrying %s', (_label, name) => {
+    const query = cursorQuery('openfec_search_contributions', { contributor_name: name });
+    const cursor = encodeCursor({ last_index: '7' }, query, 20);
+
+    expect(decodeCursor(cursor, query)).toEqual({ indexes: { last_index: '7' }, delivered: 20 });
+  });
+
+  it('decodes a cursor the previous encoding minted for Latin-1 arguments', () => {
+    const query = cursorQuery('openfec_search_contributions', { contributor_name: 'JOSÉ' });
+    const cursor = btoa(JSON.stringify({ q: query, i: { last_index: '7' }, n: 20 }));
+
+    expect(decodeCursor(cursor, query)).toEqual({ indexes: { last_index: '7' }, delivered: 20 });
   });
 });
 
@@ -305,20 +327,18 @@ describe('OpenFecService', () => {
    * envelope OpenFEC sends when it declares nothing, which must stay distinct
    * from an explicit `false`.
    */
-  const pageEnvelope = <T>(results: T[], count = 1, page = 1, pages = 1, exact?: boolean) => ({
-    json: () =>
-      Promise.resolve({
-        api_version: '1.0',
-        pagination: {
-          count,
-          page,
-          pages,
-          per_page: 20,
-          ...(exact === undefined ? {} : { is_count_exact: exact }),
-        },
-        results,
-      }),
-  });
+  const pageEnvelope = <T>(results: T[], count = 1, page = 1, pages = 1, exact?: boolean) =>
+    jsonBody({
+      api_version: '1.0',
+      pagination: {
+        count,
+        page,
+        pages,
+        per_page: 20,
+        ...(exact === undefined ? {} : { is_count_exact: exact }),
+      },
+      results,
+    });
 
   /**
    * `perPage` decides whether the fixture is a full page or a short one — the
@@ -330,19 +350,17 @@ describe('OpenFecService', () => {
     lastIndexes: Record<string, string | number> | null | undefined,
     count = 1,
     { perPage = 20, exact }: { perPage?: number; exact?: boolean } = {},
-  ) => ({
-    json: () =>
-      Promise.resolve({
-        api_version: '1.0',
-        pagination: {
-          count,
-          per_page: perPage,
-          last_indexes: lastIndexes,
-          ...(exact === undefined ? {} : { is_count_exact: exact }),
-        },
-        results,
-      }),
-  });
+  ) =>
+    jsonBody({
+      api_version: '1.0',
+      pagination: {
+        count,
+        per_page: perPage,
+        last_indexes: lastIndexes,
+        ...(exact === undefined ? {} : { is_count_exact: exact }),
+      },
+      results,
+    });
 
   describe('searchCandidates', () => {
     it('returns page-based results', async () => {
@@ -435,6 +453,22 @@ describe('OpenFecService', () => {
       });
     });
 
+    it('mints a resumable nextCursor when the query carries text beyond Latin-1', async () => {
+      const query = cursorQuery('openfec_search_contributions', { contributor_name: 'O’BRIEN' });
+      mockFetch.mockResolvedValueOnce(
+        seekEnvelope([{ contributor_name: 'O’BRIEN, PAT' }], { last_index: '7' }, 50, {
+          perPage: 1,
+        }) as never,
+      );
+
+      const result = await svc.searchContributions({ contributor_name: 'O’BRIEN' }, query, ctx);
+
+      expect(decodeCursor(result.nextCursor as string, query)).toEqual({
+        indexes: { last_index: '7' },
+        delivered: 1,
+      });
+    });
+
     it('returns null nextCursor when no more pages', async () => {
       mockFetch.mockResolvedValueOnce(seekEnvelope([{ amount: 100 }], undefined, 1) as never);
 
@@ -479,14 +513,13 @@ describe('OpenFecService', () => {
 
     it('falls back to a page size of 20 when upstream omits per_page', async () => {
       const rows = Array.from({ length: 20 }, (_, i) => ({ amount: i }));
-      mockFetch.mockResolvedValueOnce({
-        json: () =>
-          Promise.resolve({
-            api_version: '1.0',
-            pagination: { count: 50, last_indexes: { last_index: '99' } },
-            results: rows,
-          }),
-      } as never);
+      mockFetch.mockResolvedValueOnce(
+        jsonBody({
+          api_version: '1.0',
+          pagination: { count: 50, last_indexes: { last_index: '99' } },
+          results: rows,
+        }) as never,
+      );
 
       const result = await svc.searchContributions({}, QUERY, ctx);
       expect(result.pagination.per_page).toBe(20);
@@ -685,15 +718,14 @@ describe('OpenFecService', () => {
 
   describe('getElectionSummary', () => {
     it('calls the /elections/summary/ endpoint', async () => {
-      mockFetch.mockResolvedValueOnce({
-        json: () =>
-          Promise.resolve({
-            count: 50,
-            receipts: 500_000_000,
-            disbursements: 400_000_000,
-            independent_expenditures: 100_000_000,
-          }),
-      } as never);
+      mockFetch.mockResolvedValueOnce(
+        jsonBody({
+          count: 50,
+          receipts: 500_000_000,
+          disbursements: 400_000_000,
+          independent_expenditures: 100_000_000,
+        }) as never,
+      );
       const result = await svc.getElectionSummary({ office: 'president', cycle: 2024 }, ctx);
       const url = mockFetch.mock.calls[0]![0] as string;
       expect(url).toContain('/elections/summary/');
@@ -704,17 +736,16 @@ describe('OpenFecService', () => {
 
   describe('searchLegal', () => {
     it('normalizes type-keyed arrays into flat results', async () => {
-      mockFetch.mockResolvedValueOnce({
-        json: () =>
-          Promise.resolve({
-            advisory_opinions: [{ ao_no: '2024-01', name: 'Test AO' }],
-            murs: [{ case_no: 'MUR-7890' }],
-            adrs: [],
-            admin_fines: [{ penalty_amount: 5000 }],
-            statutes: [],
-            total_all: 3,
-          }),
-      } as never);
+      mockFetch.mockResolvedValueOnce(
+        jsonBody({
+          advisory_opinions: [{ ao_no: '2024-01', name: 'Test AO' }],
+          murs: [{ case_no: 'MUR-7890' }],
+          adrs: [],
+          admin_fines: [{ penalty_amount: 5000 }],
+          statutes: [],
+          total_all: 3,
+        }) as never,
+      );
 
       const result = await svc.searchLegal({ q: 'test' }, ctx);
       expect(result.results).toHaveLength(3);
@@ -725,38 +756,36 @@ describe('OpenFecService', () => {
     });
 
     it('uses results.length as fallback when total_all is missing', async () => {
-      mockFetch.mockResolvedValueOnce({
-        json: () =>
-          Promise.resolve({
-            advisory_opinions: [{ ao_no: '2024-01' }],
-            murs: [],
-            adrs: [],
-            admin_fines: [],
-            statutes: [],
-          }),
-      } as never);
+      mockFetch.mockResolvedValueOnce(
+        jsonBody({
+          advisory_opinions: [{ ao_no: '2024-01' }],
+          murs: [],
+          adrs: [],
+          admin_fines: [],
+          statutes: [],
+        }) as never,
+      );
 
       const result = await svc.searchLegal({}, ctx);
       expect(result.totalCount).toBe(1);
     });
 
     it('carries every per-type total an untyped search reports', async () => {
-      mockFetch.mockResolvedValueOnce({
-        json: () =>
-          Promise.resolve({
-            advisory_opinions: [{ no: '2024-01' }],
-            murs: [{ no: '8363' }],
-            adrs: [],
-            admin_fines: [],
-            statutes: [{ no: '9001' }],
-            total_advisory_opinions: 1,
-            total_murs: 7670,
-            total_adrs: 1084,
-            total_admin_fines: 0,
-            total_statutes: 57,
-            total_all: 8812,
-          }),
-      } as never);
+      mockFetch.mockResolvedValueOnce(
+        jsonBody({
+          advisory_opinions: [{ no: '2024-01' }],
+          murs: [{ no: '8363' }],
+          adrs: [],
+          admin_fines: [],
+          statutes: [{ no: '9001' }],
+          total_advisory_opinions: 1,
+          total_murs: 7670,
+          total_adrs: 1084,
+          total_admin_fines: 0,
+          total_statutes: 57,
+          total_all: 8812,
+        }) as never,
+      );
 
       const result = await svc.searchLegal({ ao_no: '2024-01' }, ctx);
       expect(result.typeTotals).toEqual({
@@ -769,9 +798,9 @@ describe('OpenFecService', () => {
     });
 
     it('carries only the type a typed search reports, leaving the others absent rather than zero', async () => {
-      mockFetch.mockResolvedValueOnce({
-        json: () => Promise.resolve({ murs: [{ no: '8274' }], total_murs: 95, total_all: 95 }),
-      } as never);
+      mockFetch.mockResolvedValueOnce(
+        jsonBody({ murs: [{ no: '8274' }], total_murs: 95, total_all: 95 }) as never,
+      );
 
       const result = await svc.searchLegal({ type: 'murs' }, ctx);
       expect(result.typeTotals).toEqual({ murs: 95 });
@@ -805,15 +834,95 @@ describe('OpenFecService', () => {
 
   describe('envelope validation', () => {
     it('throws on non-object response', async () => {
-      mockFetch.mockResolvedValueOnce({ json: () => Promise.resolve(null) } as never);
+      mockFetch.mockResolvedValueOnce(jsonBody(null) as never);
       await expect(svc.searchCandidates({}, ctx)).rejects.toThrow('unexpected response');
     });
 
     it('throws on response without results key', async () => {
-      mockFetch.mockResolvedValueOnce({
-        json: () => Promise.resolve({ error: 'bad request' }),
-      } as never);
+      mockFetch.mockResolvedValueOnce(jsonBody({ error: 'bad request' }) as never);
       await expect(svc.searchCandidates({}, ctx)).rejects.toThrow('unexpected response');
+    });
+  });
+
+  /**
+   * Bodies served as the raw JSON text OpenFEC sends: a JS object literal
+   * cannot hold the 19-digit `link_id` an itemized row carries, so these cases
+   * build the text itself.
+   */
+  describe('body parsing', () => {
+    /** A one-row keyset page around `row`, a raw JSON object literal. */
+    const seekBody = (row: string) =>
+      `{"api_version":"1.0","pagination":{"count":1,"per_page":20,"last_indexes":null},"results":[${row}]}`;
+
+    /** The first row of the keyset page `body` parses to. */
+    const firstRow = async (body: string) => {
+      mockFetch.mockResolvedValueOnce(new Response(body));
+      const result = await svc.searchContributions({}, QUERY, ctx);
+      return result.results[0] as Record<string, unknown>;
+    };
+
+    it('keeps a 19-digit link_id as its exact digits', async () => {
+      const row = await firstRow(
+        seekBody(
+          '{"link_id":4101520261612466335,"sub_id":"4110920261646177593","file_number":2025770}',
+        ),
+      );
+
+      expect(row).toEqual({
+        link_id: '4101520261612466335',
+        sub_id: '4110920261646177593',
+        file_number: 2025770,
+      });
+    });
+
+    it.each([
+      ['2^53, the first integer past the safe range', '9007199254740992'],
+      ['-(2^53)', '-9007199254740992'],
+      ['a negative 20-digit integer', '-12345678901234567890'],
+      ['an integer past the float range', '1'.padEnd(400, '0')],
+    ])('keeps %s as its digits', async (_label, digits) => {
+      const row = await firstRow(seekBody(`{"original_sub_id":${digits}}`));
+
+      expect(row.original_sub_id).toBe(digits);
+    });
+
+    it('keeps unsafe integers as digits inside nested objects and arrays', async () => {
+      const row = await firstRow(
+        seekBody('{"a":{"b":[1,[{"c":-4101520261612466335}],9007199254740993]},"d":[[[2]]]}'),
+      );
+
+      expect(row).toEqual({
+        a: { b: [1, [{ c: '-4101520261612466335' }], '9007199254740993'] },
+        d: [[[2]]],
+      });
+    });
+
+    it('parses every other value as Response.json() does', async () => {
+      const body = seekBody(
+        '{"max_safe":9007199254740991,"min_safe":-9007199254740991,"zero":0,"neg_zero":-0,"amount":5000000.0,"cents":12.34,"exponent":1.5e3,"integral_exponent":1e21,"large_exponent":1E300,"large_float":12345678901234567890.5,"tiny":5e-324,"digits":"4101520261612466335","escaped":"a\\"b\\u00e9\\n","flag":true,"none":null,"empty":[],"obj":{}}',
+      );
+      const { results } = (await new Response(body).json()) as { results: unknown[] };
+
+      const row = await firstRow(body);
+
+      expect(row).toEqual(results[0]);
+      expect(row.max_safe).toBe(9007199254740991);
+      expect(row.integral_exponent).toBe(1e21);
+      expect(row.large_float).toBe(1.2345678901234567e19);
+    });
+
+    it.each([
+      ['an HTML page', '<!doctype html><title>Maintenance</title>'],
+      ['an empty body', ''],
+      ['a truncated envelope', '{"api_version":"1.0","results":['],
+    ])('reads %s served with 200 as an unexpected response', async (_label, body) => {
+      mockFetch.mockResolvedValueOnce(new Response(body));
+
+      const err = await svc.searchContributions({}, QUERY, ctx).catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(McpError);
+      expect((err as McpError).code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+      expect((err as McpError).message).toContain('unexpected response');
     });
   });
 
@@ -860,9 +969,9 @@ describe('isTransientFecError', () => {
   const classify = async (): Promise<(error: unknown) => boolean> => {
     const svc = new OpenFecService();
     const ctx = createMockContext();
-    mockFetch.mockResolvedValueOnce({
-      json: async () => ({ pagination: {}, results: [] }),
-    } as unknown as Response);
+    mockFetch.mockResolvedValueOnce(
+      jsonBody({ pagination: {}, results: [] }) as unknown as Response,
+    );
     await svc.searchCandidates({}, ctx);
     const options = mockWithRetry.mock.calls.at(-1)?.[1] as {
       isTransient: (error: unknown) => boolean;

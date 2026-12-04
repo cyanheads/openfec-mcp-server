@@ -100,11 +100,20 @@ export function cursorQuery(scope: string, input: Record<string, unknown>): Curs
   return { scope, args };
 }
 
+/** Every UTF-16 code unit `btoa` refuses, surrogate halves included. */
+const BEYOND_LATIN1 = /[Ā-￿]/g;
+
+const escapeJsonUnit = (unit: string): string =>
+  `\\u${unit.charCodeAt(0).toString(16).padStart(4, '0')}`;
+
 /**
  * Encode `last_indexes`, the issuing query, and the rows delivered so far into
  * an opaque cursor. Index values are stringified first — OpenFEC returns some
  * of them as raw numbers (Schedule E's `last_office_total_ytd`), and they go
- * back out as query params either way.
+ * back out as query params either way. The issuing query carries caller text,
+ * and `btoa` takes only Latin-1, so every UTF-16 unit above U+00FF is written
+ * as a JSON `\uXXXX` escape first: `JSON.parse` in `decodeCursor` restores it,
+ * and a cursor with no such characters encodes exactly as before.
  */
 export function encodeCursor(
   lastIndexes: Record<string, string | number>,
@@ -116,7 +125,7 @@ export function encodeCursor(
   );
   const payload: CursorPayload =
     delivered === undefined ? { q: query, i } : { q: query, i, n: delivered };
-  return btoa(JSON.stringify(payload));
+  return btoa(JSON.stringify(payload).replace(BEYOND_LATIN1, escapeJsonUnit));
 }
 
 /**
@@ -323,6 +332,13 @@ const ENDPOINT_PARAMS: Record<string, ReadonlySet<string>> = {
     min_election_date max_election_date election_type_id min_create_date max_create_date
     min_update_date max_update_date election_year min_primary_general_date
     max_primary_general_date sort sort_hide_null sort_null_only sort_nulls_last`),
+
+  '/filings/': paramSet(`
+    page per_page committee_type cycle is_amended most_recent report_type request_type
+    document_type beginning_image_number report_year min_receipt_date max_receipt_date form_type
+    state district office party filer_type file_number primary_general_indicator
+    amendment_indicator form_category q_filer sort sort_hide_null sort_null_only sort_nulls_last
+    committee_id candidate_id`),
 };
 
 /**
@@ -632,6 +648,35 @@ function unexpectedResponse(cause?: unknown): McpError {
   );
 }
 
+/** An integer literal as JSON writes one: an optional minus sign, then digits. */
+const INTEGER_LITERAL = /^-?\d+$/;
+
+/**
+ * `JSON.parse` with the reviver's third argument, whose `source` is the JSON
+ * text of a primitive value (absent for objects and arrays). Bun and Node pass
+ * it; TypeScript's lib does not type it yet.
+ */
+const parseJson = JSON.parse as (
+  text: string,
+  reviver: (key: string, value: unknown, context: { source?: string }) => unknown,
+) => unknown;
+
+/**
+ * Keep an integer literal outside the safe-integer range as its exact digits,
+ * a string, where a number would round it: OpenFEC sends the itemized-row
+ * `link_id` (the `sub_id` of the row's filing) as a 19-digit number. Every
+ * other value, a float or exponent form past that range included, is the value
+ * `JSON.parse` produced.
+ */
+function keepUnsafeIntegers(_key: string, value: unknown, { source }: { source?: string }) {
+  return typeof value === 'number' &&
+    !Number.isSafeInteger(value) &&
+    source !== undefined &&
+    INTEGER_LITERAL.test(source)
+    ? source
+    : value;
+}
+
 /** Per-call options a service read accepts. */
 export interface ReadOptions {
   /**
@@ -713,12 +758,18 @@ export class OpenFecService {
    * cancellation to settle it instead. Node can fire the deadline's timer while
    * 1 ms still shows, so that last millisecond counts as spent.
    *
-   * The body of a non-2xx answer rides the thrown error's `data`;
+   * The body is read as text and parsed with `keepUnsafeIntegers`, so an
+   * integer past `Number.MAX_SAFE_INTEGER` arrives as its exact digits. The
+   * body of a non-2xx answer rides the thrown error's `data`;
    * `rethrowSanitized` decides which bodies go on to the client. A 2xx body
    * that is not JSON — an edge maintenance or error page served with 200 —
    * fails as `unexpectedResponse`, which is retried, rather than as the
    * parser's `SyntaxError`, which the framework reads as a caller-input error
-   * and whose message quotes the page.
+   * and whose message quotes the page. A 2xx body cut off partway needs no
+   * handling here: `fetchWithTimeout` hands back a body whose failed read
+   * rejects already classified — `ServiceUnavailable` for a dropped
+   * connection, which the ladder retries, or the cancellation or deadline that
+   * cut it.
    */
   private async getJson(url: string, ctx: Context, attempt: RetryAttempt): Promise<unknown> {
     if (attempt.remainingMs <= 1) await abortOf(attempt.signal);
@@ -727,8 +778,9 @@ export class OpenFecService {
       signal: attempt.signal,
       exposeErrorBody: true,
     });
+    const text = await response.text();
     try {
-      return await response.json();
+      return parseJson(text, keepUnsafeIntegers);
     } catch (err) {
       if (!(err instanceof SyntaxError)) throw err;
       throw unexpectedResponse(err);
@@ -1549,11 +1601,13 @@ function rethrowSanitized(err: unknown): never {
  * `Query timed out` 504 is the one transient code kept out here
  * (`isQueryTimeout`).
  *
- * The message heuristics below only cover errors that never reached the
- * framework's classifier (raw socket failures). A 2xx answer that is not an
- * OpenFEC envelope already arrives as `ServiceUnavailable` (`unexpectedResponse`).
- * `withRetry`'s `isTransient` replaces the default outright, so a plain `Error`
- * reaches them rather than being assumed transient.
+ * `fetchWithTimeout` raises only `McpError`s: a socket failure before the
+ * headers or partway through a 2xx body arrives as `ServiceUnavailable`, and a
+ * 2xx answer that is not an OpenFEC envelope as `ServiceUnavailable` too
+ * (`unexpectedResponse`). The message heuristics below are a fallback for a raw
+ * `Error` that reaches the ladder some other way. `withRetry`'s `isTransient`
+ * replaces the default outright, so a plain `Error` reaches them rather than
+ * being assumed transient.
  */
 function isTransientFecError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
