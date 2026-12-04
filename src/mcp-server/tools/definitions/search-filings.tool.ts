@@ -218,7 +218,7 @@ export const searchFilings = tool('openfec_search_filings', {
     if (formType !== undefined && !FORM_TYPE_CODE.test(formType)) {
       throw ctx.fail(
         'invalid_form_type',
-        `form_type takes one form per call, such as F3X, or one form to leave out with a leading "-" (-F3X) — got "${input.form_type}". OpenFEC reads a list or punctuation as one code that matches no filing.`,
+        `form_type takes one form per call, such as F3X, or one form to leave out with a leading "-" (-F3X) — got "${input.form_type}". OpenFEC reads form_type as one literal code, so a list or other punctuation selects no filing or every filing, never the forms named.`,
         { field: 'form_type', value: input.form_type },
       );
     }

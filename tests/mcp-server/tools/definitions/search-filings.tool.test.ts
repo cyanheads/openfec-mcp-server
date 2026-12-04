@@ -341,6 +341,17 @@ describe('searchFilings', () => {
       expect(mockService.searchFilings).not.toHaveBeenCalled();
     });
 
+    it.each(['-', '--F3X'])(
+      'never tells a caller who sent %j that OpenFEC would have matched no filing',
+      async (value) => {
+        const result = await runToolContract(searchFilings, { form_type: value });
+
+        const { message } = (result.structuredContent as { error: { message: string } }).error;
+        expect(message).toContain('every filing');
+        expect(message).not.toContain('matches no filing');
+      },
+    );
+
     it.each([
       ['F3X', 'F3X'],
       ['f3x', 'f3x'],
