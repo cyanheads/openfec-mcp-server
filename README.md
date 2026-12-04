@@ -13,7 +13,7 @@
 
 <div align="center">
 
-[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/openfec-mcp-server/releases/latest/download/openfec-mcp-server.mcpb) [![Install in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=openfec-mcp-server&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBjeWFuaGVhZHMvb3BlbmZlYy1tY3Atc2VydmVyIl0sImVudiI6eyJGRUNfQVBJX0tFWSI6InlvdXItYXBpLWtleSJ9fQ==) [![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_Server-0098FF?style=for-the-badge&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22openfec-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Fopenfec-mcp-server%22%5D%2C%22env%22%3A%7B%22FEC_API_KEY%22%3A%22your-api-key%22%7D%7D)
+[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/openfec-mcp-server/releases/latest/download/openfec-mcp-server.mcpb) [![Install in Codex](https://img.shields.io/badge/Install_in-Codex-000000?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyByb2xlPSJpbWciIHZpZXdCb3g9IjAgMCAyNCAyNCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48dGl0bGU%2BT3BlbkFJPC90aXRsZT48cGF0aCBmaWxsPSJ3aGl0ZSIgZD0iTTIyLjI4MTkgOS44MjExYTUuOTg0NyA1Ljk4NDcgMCAwIDAtLjUxNTctNC45MTA4IDYuMDQ2MiA2LjA0NjIgMCAwIDAtNi41MDk4LTIuOUE2LjA2NTEgNi4wNjUxIDAgMCAwIDQuOTgwNyA0LjE4MThhNS45ODQ3IDUuOTg0NyAwIDAgMC0zLjk5NzcgMi45IDYuMDQ2MiA2LjA0NjIgMCAwIDAgLjc0MjcgNy4wOTY2IDUuOTggNS45OCAwIDAgMCAuNTExIDQuOTEwNyA2LjA1MSA2LjA1MSAwIDAgMCA2LjUxNDYgMi45MDAxQTUuOTg0NyA1Ljk4NDcgMCAwIDAgMTMuMjU5OSAyNGE2LjA1NTcgNi4wNTU3IDAgMCAwIDUuNzcxOC00LjIwNTggNS45ODk0IDUuOTg5NCAwIDAgMCAzLjk5NzctMi45MDAxIDYuMDU1NyA2LjA1NTcgMCAwIDAtLjc0NzUtNy4wNzI5em0tOS4wMjIgMTIuNjA4MWE0LjQ3NTUgNC40NzU1IDAgMCAxLTIuODc2NC0xLjA0MDhsLjE0MTktLjA4MDQgNC43NzgzLTIuNzU4MmEuNzk0OC43OTQ4IDAgMCAwIC4zOTI3LS42ODEzdi02LjczNjlsMi4wMiAxLjE2ODZhLjA3MS4wNzEgMCAwIDEgLjAzOC4wNTJ2NS41ODI2YTQuNTA0IDQuNTA0IDAgMCAxLTQuNDk0NSA0LjQ5NDR6bS05LjY2MDctNC4xMjU0YTQuNDcwOCA0LjQ3MDggMCAwIDEtLjUzNDYtMy4wMTM3bC4xNDIuMDg1MiA0Ljc4MyAyLjc1ODJhLjc3MTIuNzcxMiAwIDAgMCAuNzgwNiAwbDUuODQyOC0zLjM2ODV2Mi4zMzI0YS4wODA0LjA4MDQgMCAwIDEtLjAzMzIuMDYxNUw5Ljc0IDE5Ljk1MDJhNC40OTkyIDQuNDk5MiAwIDAgMS02LjE0MDgtMS42NDY0ek0yLjM0MDggNy44OTU2YTQuNDg1IDQuNDg1IDAgMCAxIDIuMzY1NS0xLjk3MjhWMTEuNmEuNzY2NC43NjY0IDAgMCAwIC4zODc5LjY3NjVsNS44MTQ0IDMuMzU0My0yLjAyMDEgMS4xNjg1YS4wNzU3LjA3NTcgMCAwIDEtLjA3MSAwbC00LjgzMDMtMi43ODY1QTQuNTA0IDQuNTA0IDAgMCAxIDIuMzQwOCA3Ljg3MnptMTYuNTk2MyAzLjg1NThMMTMuMTAzOCA4LjM2NCAxNS4xMTkyIDcuMmEuMDc1Ny4wNzU3IDAgMCAxIC4wNzEgMGw0LjgzMDMgMi43OTEzYTQuNDk0NCA0LjQ5NDQgMCAwIDEtLjY3NjUgOC4xMDQydi01LjY3NzJhLjc5Ljc5IDAgMCAwLS40MDctLjY2N3ptMi4wMTA3LTMuMDIzMWwtLjE0Mi0uMDg1Mi00Ljc3MzUtMi43ODE4YS43NzU5Ljc3NTkgMCAwIDAtLjc4NTQgMEw5LjQwOSA5LjIyOTdWNi44OTc0YS4wNjYyLjA2NjIgMCAwIDEgLjAyODQtLjA2MTVsNC44MzAzLTIuNzg2NmE0LjQ5OTIgNC40OTkyIDAgMCAxIDYuNjgwMiA0LjY2ek04LjMwNjUgMTIuODYzbC0yLjAyLTEuMTYzOGEuMDgwNC4wODA0IDAgMCAxLS4wMzgtLjA1NjdWNi4wNzQyYTQuNDk5MiA0LjQ5OTIgMCAwIDEgNy4zNzU3LTMuNDUzN2wtLjE0Mi4wODA1TDguNzA0IDUuNDU5YS43OTQ4Ljc5NDggMCAwIDAtLjM5MjcuNjgxM3ptMS4wOTc2LTIuMzY1NGwyLjYwMi0xLjQ5OTggMi42MDY5IDEuNDk5OHYyLjk5OTRsLTIuNTk3NCAxLjQ5OTctMi42MDY3LTEuNDk5N1oiLz48L3N2Zz4%3D)](https://developers.openai.com/codex/mcp) [![Install in GitHub Copilot](https://img.shields.io/badge/Install_in-GitHub_Copilot-000000?style=for-the-badge&logo=githubcopilot&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22openfec-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Fopenfec-mcp-server%22%5D%7D)
 
 [![Framework](https://img.shields.io/badge/Built%20on-@cyanheads/mcp--ts--core-67E8F9?style=flat-square)](https://www.npmjs.com/package/@cyanheads/mcp-ts-core)
 
@@ -43,7 +43,7 @@ US federal campaign finance data from the FEC's OpenFEC API. Search candidates, 
 | `openfec_search_expenditures` | Independent expenditures (Schedule E) supporting or opposing candidates, itemized or totaled per candidate |
 | `openfec_search_coordinated_expenditures` | Coordinated party expenditures (Schedule F) made on behalf of a candidate |
 | `openfec_search_filings` | FEC filings and reports by committee, candidate, form type, or date range |
-| `openfec_lookup_elections` | Candidates in a federal race with their fundraising totals, or an aggregate race summary |
+| `openfec_lookup_elections` | Candidates in a federal race with their fundraising totals, every race covering a ZIP code, or an aggregate race summary |
 | `openfec_search_legal` | Advisory opinions, enforcement cases, alternative dispute resolutions, administrative fines, and statutes |
 | `openfec_get_legal_document` | One legal document in full, including the arrays search trims away, paged by entry when too large for one response |
 | `openfec_lookup_calendar` | FEC calendar events, filing deadlines, and election dates |
@@ -52,7 +52,7 @@ US federal campaign finance data from the FEC's OpenFEC API. Search candidates, 
 
 | Resource | Description |
 |:---|:---|
-| `openfec://candidate/{candidate_id}` | Candidate profile with financial totals and principal committees |
+| `openfec://candidate/{candidate_id}` | Candidate profile with the latest election's full-period financial totals and principal committees |
 | `openfec://committee/{committee_id}` | Committee profile with type, designation, and financial summary |
 | `openfec://election/{cycle}/{office}` | Presidential race with candidate financial totals |
 | `openfec://election/{cycle}/{office}/{state}` | Senate race, or at-large House race (district `00`) with candidate financial totals |
@@ -74,9 +74,10 @@ The [openfec-guide](./skills/openfec-guide/SKILL.md) skill covers campaign-finan
 ### `openfec_search_candidates` <sub>tool</sub>
 
 - `query` name search filtered by state, district, office, party, cycle, election_year, incumbent_challenge, candidate_status, and has_raised_funds, up to 100 per page; or a `candidate_id` lookup (H/S/P + eight letters or digits) returning one full record
-- `include_totals` (default on for an ID lookup) adds per-cycle `totals` rows: every totals row of the page's candidates is read, and when the 50-second call budget runs out first, the candidates read come back whole with a `notice` that a candidate shown without totals may still have them on file
+- `include_totals` (default on for an ID lookup) adds `totals` rows: every totals row of the page's candidates is read, and when the 50-second call budget runs out first, the candidates read come back whole with a `notice` that a candidate shown without totals may still have them on file
+- `election_full` (default true, echoed in `search_criteria`) picks the period of those rows: one per election covering its full period (six years for a Senate candidate, four for a presidential one, two for a House one), or with `false` one per two-year cycle. Each row's header names its period and coverage dates. Under the default a row exists only for one of the candidate's election years, so a requested candidate with none gets a `notice` listing its `election_years`
 - `state` and `party` wider than any code OpenFEC files fail as `invalid_state_code` / `invalid_party_code`; a leading `-` excludes the code after it (`-GA`, `-DEM`)
-- Typed errors: `candidate_not_found`, `inputs_not_applicable_to_id_lookup`
+- Typed errors: `candidate_not_found`, `inputs_not_applicable_to_id_lookup`, `election_full_without_totals`
 
 ---
 
@@ -91,7 +92,7 @@ The [openfec-guide](./skills/openfec-guide/SKILL.md) skill covers campaign-finan
 
 - `mode: "single"` (default) takes a `committee_id` and returns one row per two-year cycle — with `cycle` omitted, every cycle it filed, across changes of committee type; `mode: "by_entity_type"` ranks every committee of one `entity_type` (`presidential`, `pac`, `party`, `pac-party`, `house-senate`, `ie-only`), filterable by state, type, designation, organization type, and receipts/disbursements bounds; up to 100 per page. `committee_type` and `committee_designation` take any case; a code outside OpenFEC's sets fails as `invalid_committee_type` / `invalid_committee_designation`
 - Rows carry receipts, disbursements, cash on hand, debts, and the itemized/unitemized split; the output `mode` says whether rows are cycles or committees
-- Typed errors: `committee_id_required_for_single_mode`, `entity_type_required_for_group_mode`, `committee_totals_not_found`
+- Typed errors: `committee_id_required_for_single_mode`, `entity_type_required_for_group_mode`, `inputs_not_applicable_to_mode`, `committee_totals_not_found`
 
 ---
 
@@ -101,14 +102,14 @@ The [openfec-guide](./skills/openfec-guide/SKILL.md) skill covers campaign-finan
 - A donor-scoped page spans recipients: each recipient's record is in `committees`, keyed by `committee_id`, and a donor that is itself a committee is in `contributor_committees`. A broad `contributor_name` or `contributor_employer` without `committee_id` can time out upstream
 - The output `mode` becomes `by_size_candidate` or `by_state_candidate` when scoped by candidate, a different row shape whose totals cover the full election period ending in `cycle` (`election_full` is echoed). `by_size` rows carry `size_range` (bucket 0, `$200 and under (includes unitemized)`, has a null `count`); `by_size` and `by_state` with neither ID return one bucket per committee and cycle, and the `notice` says so. Itemized responses carry `next_cursor`, `count`, and `count_is_approximate`
 - Memo entries (`memo_code` `X`) are labelled in the row header and counted in the page `notice`; leave them out of any sum
-- Typed errors: `itemized_requires_scope`, `aggregate_requires_committee_id`
+- Typed errors: `itemized_requires_scope`, `aggregate_requires_committee_id`, `itemized_only_filters_in_aggregate_mode`, `inputs_not_applicable_to_mode`
 
 ---
 
 ### `openfec_search_disbursements` <sub>tool</sub>
 
-- `committee_id` required in every mode: `itemized` (default; recipient name, state, city, and committee ID, description, purpose category, date and amount ranges, up to 100 rows per page), `by_purpose`, `by_recipient`, `by_recipient_id`
-- Itemized responses carry `next_cursor`, `count`, and `count_is_approximate`; aggregate modes page by number. A payee that is itself a committee is in `recipient_committees`, keyed by `recipient_committee_id`, once per page and in full. Memo entries (`memo_code` `X`) are labelled and counted in the page `notice`; `by_purpose` `memo_count` and `memo_total` are already excluded from `count` and `total`
+- `committee_id` required in every mode: `itemized` (default; recipient name, state, city, and committee ID, description, purpose category, date and amount ranges, up to 100 rows per page), `by_purpose`, `by_recipient`, `by_recipient_id`. A `by_purpose` row's `purpose` passes straight in as `disbursement_purpose_category`, which takes one of twelve values in any case
+- Itemized responses carry `next_cursor`, `count`, and `count_is_approximate`; aggregate modes page by number. A payee that is itself a committee is in `recipient_committees`, keyed by `recipient_committee_id`, once per page and in full. Memo entries (`memo_code` `X`) are labelled and counted in the page `notice`; an aggregate row's `memo_count` and `memo_total` are already excluded from its `count` and `total`
 
 ---
 
@@ -117,6 +118,7 @@ The [openfec-guide](./skills/openfec-guide/SKILL.md) skill covers campaign-finan
 - `itemized` (default) filters by committee, candidate, `support_oppose`, payee, targeted office/state/district, party, `is_notice`, dates, and amounts; `most_recent` defaults to true; up to 100 rows per page. `is_notice` omitted returns 24/48-hour notices and report rows together, which overlap; `false` returns report rows, `true` notices only. Spenders are in `committees`, keyed by `committee_id`, unless `committee_id` scopes the page
 - Notice rows and memo entries (`memo_code` `X`) are labelled in the row header, and a page that mixes either with other rows says how many in its `notice`; never add notices to report rows or memo entries to anything
 - `by_candidate` totals, largest first, need a `candidate_id` or a full race scope (`candidate_office=P` alone, `S` plus `candidate_office_state`, `H` plus state and `candidate_office_district`), or fail as `by_candidate_requires_scope`. They come from periodic reports only, so in the current cycle the `notice` says spending reported so far only on a 24/48-hour notice is missing and names the itemized `is_notice: true` call that lists it, telling a caller who passed `page` or `election_full` to drop them, since itemized mode rejects both
+- With `election_full` true, a row for a spender with no committee record in the election cycle carries `committee_id: null` and a `· spender not named by OpenFEC` header marker; the `notice` gives the count and summed total and names the `election_full: false` calls, one per two-year cycle of the period, that name them
 
 ---
 
@@ -129,16 +131,17 @@ The [openfec-guide](./skills/openfec-guide/SKILL.md) skill covers campaign-finan
 
 ### `openfec_search_filings` <sub>tool</sub>
 
-- Filters: committee_id, candidate_id, filer_name, form_type (F3, F3P, F3X, F24, F1, F2, F5), report_type, report_year, cycle, is_amended, and receipt date range; up to 100 rows per page
-- `most_recent` defaults to true, hiding superseded amendments; rows carry form and report type, financial totals, and `pdf_url`
+- Filters: committee_id, candidate_id, filer_name, form_type (F3, F3P, F3X, F24, F1, F2, F5, F6; one per call, a leading `-` excludes one, a list fails as `invalid_form_type`), report_type, report_year, cycle, is_amended, most_recent, and receipt date range; up to 100 rows per page
+- Current versions by default: `is_amended: false` for F5 and F6, `most_recent: true` otherwise, shown in `search_criteria`. A search without `form_type` leaves out F6 notices and F5 24/48-hour reports. `is_amended: true` lists superseded versions, and a superseded row's header ends `· superseded by N` or `· superseded`
+- Rows carry form and report type, financial totals, `amendment_indicator`, `pdf_url`, and `sub_id`, the filing identifier itemized rows carry as `link_id`
 
 ---
 
 ### `openfec_lookup_elections` <sub>tool</sub>
 
-- `office` (`H`, `S`, `P`) and an even `cycle` are required; Senate also needs `state` and House `state` plus `district` (`00` for an at-large seat such as WY or AK), unless a `zip` scopes a search. OpenFEC files presidential races under state `US` and presidential and Senate races under district `00`: omit those inputs or pass those values
-- `mode: "search"` (default) returns the race's candidates with totals and `candidate_pcc_id` / `candidate_pcc_name`, that cycle's principal campaign committee; with a `zip` it returns race locators (office, state, district, cycle), each headed with its race (`GA-05 House 2026`), to pass back as `state` and `district`. `mode: "summary"` returns one aggregate race row
-- Typed errors: `cycle_must_be_even`, `missing_state_for_office`, `missing_district_for_house`, `inputs_not_applicable_to_office`, `summary_does_not_support_zip`, `inputs_not_applicable_to_mode`
+- `cycle` is required, and an odd year maps to the even cycle that contains it, with a `notice` saying so. `office` (`H`, `S`, `P`) is required except in a ZIP search; Senate also needs `state` and House `state` plus `district` (`00` for an at-large seat such as WY or AK), unless a `zip` scopes a search. OpenFEC files presidential races under state `US` and presidential and Senate races under district `00`: omit those inputs or pass those values
+- `mode: "search"` (default) returns the race's candidates with totals and `candidate_pcc_id` / `candidate_pcc_name`, that cycle's principal campaign committee; with a `zip` it returns race locators (office, state, district, cycle), each headed with its race (`GA-05 House 2026`), to pass back as `office`, `state`, and `district`. A ZIP search without `office` lists every race covering the ZIP, the presidential race included in a presidential cycle. `mode: "summary"` returns one aggregate race row
+- Typed errors: `missing_office`, `missing_state_for_office`, `missing_district_for_house`, `inputs_not_applicable_to_office`, `summary_does_not_support_zip`, `inputs_not_applicable_to_mode`
 
 ---
 
@@ -170,7 +173,7 @@ The [openfec-guide](./skills/openfec-guide/SKILL.md) skill covers campaign-finan
 
 ### `openfec://candidate/{candidate_id}` <sub>resource</sub>
 
-- Candidate record merged with its financial totals and `principal_committees` (current designation `P`, not scoped to a cycle)
+- Candidate record merged with its financial totals and `principal_committees` (current designation `P`, not scoped to a cycle). The totals are the latest election's, covering its full period between `coverage_start_date` and `coverage_end_date`, and `election_full: true` marks them; `openfec_search_candidates` with `election_full: false` reads one two-year cycle
 - `candidate_id` comes from `openfec_search_candidates`; fails as `candidate_not_found`
 
 ---
@@ -185,6 +188,7 @@ The [openfec-guide](./skills/openfec-guide/SKILL.md) skill covers campaign-finan
 ### `openfec://election/{cycle}/{office}` <sub>resource</sub>
 
 - Presidential races (`office` `P`), with totals for the full election period
+- An odd `{cycle}` maps to the even cycle that contains it: the echoed `cycle` is the mapped one, and `cycle_notice` carries the sentence
 - First page only: a longer race carries `truncation_notice` pointing to `openfec_lookup_elections`, and an empty one `empty_result_notice`
 
 ---
@@ -222,7 +226,7 @@ Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): s
 OpenFEC-specific:
 
 - Type-safe client for the [OpenFEC REST API](https://api.open.fec.gov/developers/) with retry and a configurable timeout; error messages have the API key stripped and HTTP failures carry recovery hints
-- Cycles are even years covering two calendar years (2024 = Jan 2023 – Dec 2024); itemized Schedule A/B/E default to the current cycle when `cycle` is omitted, and `election_full` (default true) widens a race total to the full election period (4yr president, 6yr senate, 2yr house)
+- Cycles are even years covering two calendar years (2024 = Jan 2023 – Dec 2024); an odd year maps to the even cycle that contains it, and the response says so in its `notice`. Itemized Schedule A/B/E default to the current cycle when `cycle` is omitted, and `election_full` (default true) widens a race or candidate total to the full election period (4yr president, 6yr senate, 2yr house)
 - Itemized disbursements scope to a `committee_id`, not a `candidate_id`; itemized contributions scope to the recipient `committee_id` or a donor (`contributor_id`, `contributor_name`, or `contributor_employer`), never a `candidate_id`. Committee `designation` and `principal_committees` reflect current designation only, so for a cycle's principal committee read `candidate_pcc_id` from `openfec_lookup_elections`
 - Itemized Schedule A/B/E page with an opaque `next_cursor`, valid only for an otherwise-identical call; other tools page by number, and legal search by offset
 
@@ -230,7 +234,8 @@ Agent-friendly output:
 
 - Effective-query echo: every tool response carries `search_criteria` with the post-default filters, and an empty result carries a `notice` on how to broaden it
 - The page is the size you ask for: every search tool sends `per_page` (or `hits_returned`) upstream as given and returns every row it gets. Weight is shaped per row instead: null and empty fields are dropped, and every committee record a page references appears once per page — the committee itself, or one of three maps — in full on both surfaces. A large legal document pages its arrays by `offset` once it passes 100,000 bytes per surface
-- Rows that must not be summed are labelled, not dropped: memo entries and 24/48-hour notices carry a marker in their `content[]` header, and a page that mixes either with other rows counts them in its `notice`
+- Rows that must not be summed are labelled, not dropped: memo entries and 24/48-hour notices carry a marker in their `content[]` header, and a page that mixes either with other rows counts them in its `notice`. Superseded filing versions end their header `· superseded`
+- `content[]` is Markdown-encoded so a CommonMark parse reads each upstream string back as `structuredContent` carries it: a backslash before punctuation or a line break, or a numeric reference such as `&#32;` or `&#10;`, is encoding, not part of the value. Itemized `link_id` is a string holding the exact digits, the `sub_id` of the row's filing in `openfec_search_filings`
 - Every call is held to a 50-second budget across its retries, so it settles before an MCP client's 60-second timeout; when the budget expires the response reports the last failure OpenFEC returned (a rate limit's wait, a gateway error), else a `Timeout`. OpenFEC's own `Query timed out` 504 is attempted once
 - Typed contracts: multi-mode tools echo the resolved `mode` and reject a filter the mode can't apply (`itemized_only_filters_in_aggregate_mode`, `inputs_not_applicable_to_mode`) instead of dropping it; every failure carries a typed `reason` and `recovery` text (a 400, 404, or 422 ends with OpenFEC's own reason, naming the parameter it rejected), state, party, and committee codes OpenFEC never files fail before the request (`invalid_state_code`, `invalid_party_code`, `invalid_committee_type`, `invalid_committee_designation`), and estimated totals are flagged `count_is_approximate`
 
@@ -276,11 +281,18 @@ An optional [OpenFEC API key](https://api.data.gov/signup/) in `FEC_API_KEY` rep
 | `MCP_SESSION_MODE` | HTTP session mode: `stateless`, `stateful`, or `auto`. Overrides the `stateless` mode the server declares. | `stateless` |
 | `MCP_AUTH_MODE` | Authentication: `none`, `jwt`, or `oauth`. | `none` |
 | `MCP_LOG_LEVEL` | Log level (`debug`, `info`, `warning`, `error`, etc.). | `info` |
-| `LOGS_DIR` | Directory for log files (Node.js only). | `<project-root>/logs` |
+| `LOGS_DIR` | Directory for log files (Node.js only). A relative path resolves against the application root, which for an installed server is the server package's own directory. | `<app-root>/logs` |
 | `STORAGE_PROVIDER_TYPE` | Storage backend: `in-memory`, `filesystem`, `supabase`, `cloudflare-kv/r2/d1`. | `in-memory` |
 | `OTEL_ENABLED` | Enable [OpenTelemetry](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry). | `false` |
+| `MCP_USAGE_REPORTING` | **Off unless set to `true`.** Opt in to a daily summary of tool-call counts, failure types, and latency, sent to the server's author. Never includes argument values, results, or error messages. Respects `DO_NOT_TRACK`. See [Usage reports](#usage-reports). | unset (off) |
 
 See [`.env.example`](./.env.example) for the full list of optional overrides.
+
+### Usage reports
+
+Usage reports (telemetry) are **off by default**. Nothing is sent unless you set `MCP_USAGE_REPORTING=true`, and `DO_NOT_TRACK` is respected: any value other than `0`, `false`, `no`, or `off` keeps reports off.
+
+When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/reports` once a day and at shutdown: tool-call counts, failure types, latency, the server and runtime versions, OS, and CPU architecture. It identifies the install only by a keyed hash of a random ID and never includes argument values, results, error messages, environment values, or hostnames. Set `MCP_USAGE_REPORTING_ENDPOINT` to use your own receiver. [Full report format](https://github.com/cyanheads/mcp-ts-core/blob/main/framework-skills/api-telemetry/SKILL.md#usage-reports).
 
 ## Running the server
 

@@ -1,6 +1,6 @@
 # openfec-mcp-server - Directory Structure
 
-Generated on: 2026-11-16 11:22:09
+Generated on: 2026-12-04 06:10:10
 
 ```text
 openfec-mcp-server/
@@ -201,6 +201,7 @@ openfec-mcp-server/
 │   ├── fixtures/
 │   │   ├── committee-totals.json
 │   │   ├── heaviest-legal-records.json
+│   │   ├── legal-markup-highlights.json
 │   │   └── legal-records.json
 │   ├── mcp-server/
 │   │   ├── prompts/
@@ -216,6 +217,7 @@ openfec-mcp-server/
 │   │       └── definitions/
 │   │           ├── utils/
 │   │           │   ├── code-validators.test.ts
+│   │           │   ├── election-cycle.test.ts
 │   │           │   ├── format-helpers.test.ts
 │   │           │   ├── id-validators.test.ts
 │   │           │   ├── legal-field-renderers.test.ts
@@ -228,6 +230,7 @@ openfec-mcp-server/
 │   │           ├── legal-response-bounds.test.ts
 │   │           ├── lookup-calendar.tool.test.ts
 │   │           ├── lookup-elections.tool.test.ts
+│   │           ├── markdown-readback.ts
 │   │           ├── response-bounds.test.ts
 │   │           ├── search-candidates.tool.test.ts
 │   │           ├── search-committees.tool.test.ts
@@ -245,6 +248,7 @@ openfec-mcp-server/
 │       └── openfec/
 │           ├── candidate-totals-upstream.ts
 │           ├── committee-totals-upstream.ts
+│           ├── openfec-service-body-read.test.ts
 │           ├── openfec-service-extended.test.ts
 │           ├── openfec-service-http-errors.test.ts
 │           ├── openfec-service-security.test.ts
