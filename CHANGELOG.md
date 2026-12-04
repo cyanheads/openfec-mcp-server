@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.12.0](changelog/0.12.x/0.12.0.md) — 2026-12-04 · ⚠️ Breaking
+
+Odd cycle years map to the even cycle containing them, candidate totals take election_full and name their period, filing searches reach F5/F6 notices and superseded versions, and content[] is Markdown-encoded. Breaking: itemized link_id is an exact digit string, not a rounded number.
+
 ## [0.11.0](changelog/0.11.x/0.11.0.md) — 2026-11-16 · ⚠️ Breaking
 
 Searches return the per_page asked for, itemized contributions search by donor, memo and 24/48-hour notice rows are labelled, and state, party, and committee codes are checked first. Breaking: bound-disclosure fields removed, committee records moved to page maps, ZIP election searches with inapplicable presidential or Senate geography rejected.

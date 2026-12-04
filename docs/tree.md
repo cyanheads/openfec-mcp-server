@@ -1,6 +1,6 @@
 # openfec-mcp-server - Directory Structure
 
-Generated on: 2026-12-04 06:10:10
+Generated on: 2026-12-04 07:12:15
 
 ```text
 openfec-mcp-server/
@@ -27,6 +27,7 @@ openfec-mcp-server/
 │   ├── 0.1.x/
 │   ├── 0.10.x/
 │   ├── 0.11.x/
+│   ├── 0.12.x/
 │   ├── 0.2.x/
 │   ├── 0.3.x/
 │   ├── 0.4.x/
