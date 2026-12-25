@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.12.1](changelog/0.12.x/0.12.1.md) — 2026-12-25
+
+Add Schedule A e-file source option to openfec_search_contributions, clarify openfec_search_filings version overlap and candidate_id scope with redirect notices, and update to @cyanheads/mcp-ts-core 0.13.27.
+
 ## [0.12.0](changelog/0.12.x/0.12.0.md) — 2026-12-04 · ⚠️ Breaking
 
 Odd cycle years map to the even cycle containing them, candidate totals take election_full and name their period, filing searches reach F5/F6 notices and superseded versions, and content[] is Markdown-encoded. Breaking: itemized link_id is an exact digit string, not a rounded number.

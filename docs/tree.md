@@ -1,6 +1,6 @@
 # openfec-mcp-server - Directory Structure
 
-Generated on: 2026-12-04 07:12:15
+Generated on: 2026-12-25 08:50:29
 
 ```text
 openfec-mcp-server/
@@ -277,6 +277,7 @@ openfec-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 
