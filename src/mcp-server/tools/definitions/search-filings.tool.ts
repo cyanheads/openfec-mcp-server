@@ -1,8 +1,10 @@
 /**
  * @fileoverview Tool for searching FEC filings and reports. Covers all
  * disclosure documents: financial reports (F3/F3P/F3X), statements of
- * candidacy, organizational filings, 24/48-hour notices, and amendments,
- * current versions by default and superseded ones on request.
+ * candidacy, organizational filings, 24/48-hour notices, and amendments.
+ * Defaults to `is_amended=false` for F5/F6 and OpenFEC's `most_recent=true`
+ * otherwise, which can still return superseded rows (`is_amended: true`,
+ * headed `· superseded`) that stay out of sums.
  * @module mcp-server/tools/definitions/search-filings.tool
  */
 
@@ -94,12 +96,36 @@ function versionFilter(
     : { most_recent: true };
 }
 
+/** Guidance emitted when `candidate_id` scopes a search without `committee_id` or explicit `form_type: "F2"`. */
+const CANDIDATE_ID_SCOPE_NOTICE =
+  "candidate_id matches only filings filed under the candidate's own ID (Form 2 statements and occasional candidate-level F99/FRQ notices), never committee reports. For a candidate's campaign reports, call openfec_search_committees with candidate_id to get the committee_id, then call openfec_search_filings with committee_id alone.";
+
+/** Guidance emitted when both `candidate_id` and `committee_id` are sent and match nothing. */
+const CANDIDATE_AND_COMMITTEE_ID_NOTICE =
+  "OpenFEC filings never carry both a C… committee_id and a candidate_id — committee reports have candidate_id: null and candidate filings carry the candidate ID as committee_id. Drop candidate_id to search the committee's reports, or drop committee_id for the candidate's own Form 2/F99/FRQ filings.";
+
+/** True when a search uses `candidate_id` without `committee_id` and without asking specifically for Form 2. */
+function needsCandidateScopeNotice(criteria: Record<string, unknown>): boolean {
+  if (typeof criteria.candidate_id !== 'string' || typeof criteria.committee_id === 'string') {
+    return false;
+  }
+  return typeof criteria.form_type !== 'string' || criteria.form_type.toUpperCase() !== 'F2';
+}
+
 /**
- * What to try after a search, as sent (`criteria`), matched nothing. A
- * `most_recent` sent with F5 or F6 is named, since it filters out most of
- * those forms whatever the other filters are.
+ * What to try after a search, as sent (`criteria`), matched nothing.
+ * Mutually exclusive IDs (`candidate_id` + `committee_id`) and candidate-only
+ * scope (`candidate_id` without explicit Form 2) take precedence over
+ * `most_recent` on F5/F6 because changing the version flag cannot match
+ * committee filings under a candidate ID.
  */
 function emptyHint(criteria: Record<string, unknown>): string {
+  if (typeof criteria.candidate_id === 'string' && typeof criteria.committee_id === 'string') {
+    return CANDIDATE_AND_COMMITTEE_ID_NOTICE;
+  }
+  if (needsCandidateScopeNotice(criteria)) {
+    return CANDIDATE_ID_SCOPE_NOTICE;
+  }
   const formType = criteria.form_type;
   const versionGap =
     criteria.most_recent !== undefined &&
@@ -112,7 +138,7 @@ function emptyHint(criteria: Record<string, unknown>): string {
 
 export const searchFilings = tool('openfec_search_filings', {
   description:
-    'Search FEC filings and reports by committee, candidate, form type, or date range. Covers financial reports (F3/F3P/F3X), statements of candidacy (F2), organizational filings (F1), 24-hour IE notices (F24), 48-hour contribution notices (F6), and amendments. Returns current versions unless is_amended or most_recent asks for superseded ones.',
+    'Search FEC filings and reports by committee, form type, or date range. Covers financial reports (F3/F3P/F3X), statements of candidacy (F2), organizational filings (F1), 24-hour IE notices (F24), 48-hour contribution notices (F6), and amendments. candidate_id matches only filings under the candidate\'s own ID (Form 2 statements and occasional candidate-level F99/FRQ notices), never committee reports — for campaign reports, call openfec_search_committees with candidate_id and search here with committee_id alone. Defaults to is_amended: false for F5/F6 and OpenFEC\'s most_recent: true otherwise; most_recent: true can still return superseded rows (is_amended: true, headed "· superseded"), which stay out of sums.',
   annotations: { readOnlyHint: true, idempotentHint: true },
 
   errors: [
@@ -136,7 +162,7 @@ export const searchFilings = tool('openfec_search_filings', {
       .string()
       .optional()
       .describe(
-        'Associated candidate ID (e.g., P00003392). Get IDs from openfec_search_candidates results.',
+        "FEC candidate ID (e.g., P00003392) from openfec_search_candidates. Matches only filings filed under the candidate's own ID (Form 2 statements of candidacy and occasional candidate-level F99/FRQ notices), never committee financial reports — committee reports carry candidate_id: null and match nothing with candidate_id or alongside committee_id. For committee reports, look up the committee with openfec_search_committees using candidate_id, then pass committee_id alone.",
       ),
     filer_name: z.string().optional().describe('Full-text filer name search.'),
     form_type: z
@@ -166,7 +192,7 @@ export const searchFilings = tool('openfec_search_filings', {
       .boolean()
       .optional()
       .describe(
-        'Version filter. true: the newest version of each filing; false: versions OpenFEC does not mark newest, mostly superseded ones. OpenFEC leaves most_recent unset on F6 notices and most F5 24/48-hour reports, so either value leaves those out. With neither is_amended nor most_recent given, the search sends is_amended: false for form_type F5 or F6 and most_recent: true otherwise; search_criteria shows the filter sent.',
+        'Version filter following OpenFEC\'s flag. true: filings OpenFEC marks newest — OpenFEC still sets most_recent: true alongside is_amended: true on some superseded rows (headed "· superseded"), which stay out of sums; false: versions OpenFEC does not mark newest, mostly superseded ones. OpenFEC leaves most_recent unset on F6 notices and most F5 24/48-hour reports, so either value leaves those out. With neither is_amended nor most_recent given, the search sends is_amended: false for form_type F5 or F6 and most_recent: true otherwise; search_criteria shows the filter sent.',
       ),
     min_receipt_date: z
       .string()
@@ -197,7 +223,7 @@ export const searchFilings = tool('openfec_search_filings', {
       .string()
       .optional()
       .describe(
-        'Guidance when the response needs context: which even cycle an odd cycle input mapped to, what to change in a search that matched nothing, which requested position ran out when filings did match, or that the total is an estimate.',
+        'Guidance when the response needs context: which even cycle an odd cycle input mapped to, why a candidate_id search omits committee reports (or why candidate_id with committee_id matched nothing), what to change in a search that matched nothing, which requested position ran out when filings did match, or that the total is an estimate.',
       ),
   },
 
@@ -261,8 +287,13 @@ export const searchFilings = tool('openfec_search_filings', {
       notices.push(describeExhaustedPosition(exhausted));
     } else if (result.results.length === 0) {
       notices.push(`No filings matched. ${emptyHint(criteria)}`);
-    } else if (result.pagination.is_count_exact === false) {
-      notices.push(APPROXIMATE_COUNT_NOTICE);
+    } else {
+      if (result.pagination.is_count_exact === false) {
+        notices.push(APPROXIMATE_COUNT_NOTICE);
+      }
+      if (needsCandidateScopeNotice(criteria)) {
+        notices.push(CANDIDATE_ID_SCOPE_NOTICE);
+      }
     }
     if (notices.length > 0) ctx.enrich.notice(notices.join(' '));
 

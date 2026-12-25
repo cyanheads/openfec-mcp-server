@@ -763,4 +763,533 @@ describe('searchFilings', () => {
       expect(text).not.toContain('maps to');
     });
   });
+
+  /**
+   * Live OpenFEC `/filings/` overlap (#79): with `most_recent=true`, OpenFEC
+   * still sets `most_recent: true` alongside `is_amended: true` on some
+   * superseded filings (e.g. C00927533 cycle 2026: F3 30G 2048419 superseded
+   * beside F3 TER 2048440). The default filter stays unchanged while the tool
+   * and input descriptions accurately reflect this behavior.
+   */
+  describe('most_recent superseded overlap (#79)', () => {
+    /** Captured live rows from C00927533 cycle 2026 (`most_recent=true`). */
+    const c00927533OverlapRows = [
+      {
+        amendment_chain: [2048419],
+        amendment_indicator: 'N',
+        candidate_id: null,
+        candidate_name: null,
+        committee_id: 'C00927533',
+        committee_name: 'BUCCO FOR CONGRESS 2026',
+        coverage_end_date: '2026-11-23',
+        coverage_start_date: '2026-10-15',
+        cycle: 2026,
+        document_description: 'POST-GENERAL 2026',
+        file_number: 2048419,
+        form_category: 'REPORT',
+        form_type: 'F3',
+        is_amended: true,
+        most_recent: true,
+        most_recent_file_number: 2048419,
+        receipt_date: '2026-11-18T00:00:00',
+        report_type: '30G',
+        report_type_full: 'POST-GENERAL',
+        report_year: 2026,
+        sub_id: '4111820261702774005',
+        total_disbursements: 2347.59,
+        total_receipts: 55,
+      },
+      {
+        amendment_chain: [2048419, 2048440],
+        amendment_indicator: 'A',
+        candidate_id: null,
+        candidate_name: null,
+        committee_id: 'C00927533',
+        committee_name: 'BUCCO FOR CONGRESS 2026',
+        coverage_end_date: '2026-11-18',
+        coverage_start_date: '2026-11-18',
+        cycle: 2026,
+        document_description: 'TERMINATION REPORT 2026',
+        file_number: 2048440,
+        form_category: 'REPORT',
+        form_type: 'F3',
+        is_amended: false,
+        most_recent: true,
+        most_recent_file_number: 2048440,
+        receipt_date: '2026-11-18T00:00:00',
+        report_type: 'TER',
+        report_type_full: 'TERMINATION REPORT',
+        report_year: 2026,
+        sub_id: '4111820261702774009',
+        total_disbursements: 0,
+        total_receipts: 0,
+      },
+    ];
+
+    it('keeps most_recent: true default and heads overlap superseded rows without adding a page notice', async () => {
+      mockService.searchFilings.mockResolvedValueOnce({
+        pagination: { page: 1, pages: 1, count: 2, per_page: 20, is_count_exact: true },
+        results: c00927533OverlapRows,
+      });
+
+      const result = await runToolContract(searchFilings, {
+        committee_id: 'C00927533',
+        cycle: 2026,
+      });
+
+      expect(result.isError).toBeFalsy();
+      expect(mockService.searchFilings).toHaveBeenCalledTimes(1);
+      expect(mockService.searchFilings.mock.calls[0]![0]).toMatchObject({
+        committee_id: 'C00927533',
+        cycle: 2026,
+        most_recent: true,
+      });
+      const structured = result.structuredContent as {
+        notice?: string;
+        results: Record<string, unknown>[];
+        search_criteria: Record<string, unknown>;
+      };
+      expect(structured.search_criteria).toEqual({
+        committee_id: 'C00927533',
+        cycle: 2026,
+        most_recent: true,
+      });
+      expect(structured.notice).toBeUndefined();
+      expect(structured.results).toHaveLength(2);
+      expect(structured.results[0]).toMatchObject({
+        file_number: 2048419,
+        is_amended: true,
+        most_recent: true,
+      });
+
+      const text = contentText(result);
+      expect(text).toContain('**F3** — BUCCO FOR CONGRESS 2026 (C00927533) · superseded\n');
+      expect(text).toContain('**F3** — BUCCO FOR CONGRESS 2026 (C00927533)\n');
+    });
+
+    it('documents in tool description and most_recent schema that most_recent: true can still return superseded rows', () => {
+      const schema = z.toJSONSchema(searchFilings.input, { io: 'input' }) as {
+        properties: { most_recent?: { description?: string } };
+      };
+      const mostRecentDesc = schema.properties.most_recent?.description ?? '';
+
+      expect(searchFilings.description).not.toContain(
+        'Returns current versions unless is_amended or most_recent asks for superseded ones',
+      );
+      expect(searchFilings.description).toContain('most_recent: true');
+      expect(searchFilings.description).toContain('is_amended: true');
+      expect(searchFilings.description).toContain('· superseded');
+      expect(searchFilings.description).toContain('sums');
+
+      expect(mostRecentDesc).toContain('is_amended: true');
+      expect(mostRecentDesc).toContain('· superseded');
+      expect(mostRecentDesc).toContain('sums');
+    });
+  });
+
+  /**
+   * OpenFEC `/filings/` matches `candidate_id` only against filings under the
+   * candidate's own ID (`committee_id === candidate_id`: Form 2 statements and
+   * occasional candidate-level F99/FRQ notices), never committee reports
+   * (`candidate_id: null`), and never matches when both `candidate_id` and a
+   * `C…` `committee_id` are supplied (#81).
+   */
+  describe('candidate_id scope and notices (#81)', () => {
+    /** Captured live F2 row from S8GA00180 cycle 2026 (sparse fields like committee_name: null). */
+    const s8ga00180F2Row = {
+      amendment_indicator: 'N',
+      candidate_id: 'S8GA00180',
+      candidate_name: 'OSSOFF, T. JONATHAN',
+      committee_id: 'S8GA00180',
+      committee_name: null,
+      cycle: 2026,
+      document_description: 'Statement of Candidacy 2026',
+      file_number: 2046703,
+      form_category: 'STATEMENT',
+      form_type: 'F2',
+      is_amended: false,
+      most_recent: true,
+      most_recent_file_number: 2046703,
+      office: 'S',
+      party: 'DEM',
+      pdf_url: 'https://docquery.fec.gov/pdf/362/202611079945356362/202611079945356362.pdf',
+      receipt_date: '2026-11-07T00:00:00',
+      report_type: null,
+      report_year: 2026,
+      state: 'GA',
+      sub_id: '4110720261645747001',
+    };
+
+    /** Captured live mixed F2/F99/FRQ rows from S4VT00033 (`most_recent=true`). */
+    const s4vt00033MixedRows = [
+      {
+        candidate_id: 'S4VT00033',
+        candidate_name: 'SANDERS, BERNARD',
+        committee_id: 'S4VT00033',
+        committee_name: null,
+        cycle: 2026,
+        document_description: 'Statement of Candidacy 2025',
+        file_number: 1864298,
+        form_category: 'STATEMENT',
+        form_type: 'F2',
+        is_amended: false,
+        most_recent: true,
+        receipt_date: '2025-01-20T00:00:00',
+        report_year: 2025,
+        sub_id: '4012020251132980002',
+      },
+      {
+        candidate_id: 'S4VT00033',
+        candidate_name: 'SANDERS, BERNARD',
+        committee_id: 'S4VT00033',
+        committee_name: null,
+        cycle: 2014,
+        document_description: 'Disavowal Notice 2013',
+        file_number: null,
+        form_category: 'OTHER',
+        form_type: 'F99',
+        is_amended: false,
+        most_recent: true,
+        receipt_date: '2013-08-20T00:00:00',
+        report_year: 2013,
+        sub_id: '1082020130014566410',
+      },
+      {
+        candidate_id: 'S4VT00033',
+        candidate_name: 'SANDERS, BERNARD',
+        committee_id: 'S4VT00033',
+        committee_name: null,
+        cycle: 2008,
+        document_description: 'RFAI: Document 2007',
+        file_number: null,
+        form_category: 'OTHER',
+        form_type: 'FRQ',
+        is_amended: false,
+        most_recent: true,
+        receipt_date: '2007-09-18T00:00:00',
+        report_year: 2007,
+        sub_id: '1092120070000562232',
+      },
+    ];
+
+    it('documents candidate_id scope and redirect in tool, input, and enrichment descriptions', () => {
+      const schema = z.toJSONSchema(searchFilings.input, { io: 'input' }) as {
+        properties: { candidate_id?: { description?: string } };
+      };
+      const candidateIdDesc = schema.properties.candidate_id?.description ?? '';
+      const noticeDesc = searchFilings.enrichment?.notice?.description ?? '';
+
+      expect(searchFilings.description).toContain('candidate_id');
+      expect(searchFilings.description).toContain('F99/FRQ');
+      expect(searchFilings.description).toContain('openfec_search_committees');
+      expect(searchFilings.description).toContain('committee_id');
+
+      expect(candidateIdDesc).not.toContain('Associated candidate ID');
+      expect(candidateIdDesc).toContain('Form 2');
+      expect(candidateIdDesc).toContain('F99/FRQ');
+      expect(candidateIdDesc).toContain('openfec_search_committees');
+      expect(candidateIdDesc).toContain('committee_id');
+
+      expect(noticeDesc).toContain('candidate_id');
+    });
+
+    it('emits committee-redirect notice on empty candidate_id results on both surfaces in 1 request', async () => {
+      mockService.searchFilings.mockResolvedValueOnce({
+        pagination: { page: 1, pages: 0, count: 0, per_page: 20, is_count_exact: true },
+        results: [],
+      });
+
+      const result = await runToolContract(searchFilings, {
+        candidate_id: 'S6GA00390',
+        cycle: 2026,
+        min_receipt_date: '2026-11-01',
+      });
+
+      expect(result.isError).toBeFalsy();
+      expect(mockService.searchFilings).toHaveBeenCalledTimes(1);
+      const structured = result.structuredContent as { notice?: string };
+      expect(structured.notice).toContain('No filings matched.');
+      expect(structured.notice).toContain('openfec_search_committees');
+      expect(structured.notice).toContain('committee_id alone');
+      expect(structured.notice).toContain('F99/FRQ');
+      expect(structured.notice).not.toContain('Try removing the form_type');
+
+      const formatted = formatText(searchFilings.format!(result.structuredContent as never));
+      expect(formatted).toContain('No results found.');
+      expect(formatted).toContain('openfec_search_committees');
+      expect(formatted).toContain('committee_id alone');
+      expect(formatted).not.toContain('Try removing the form_type');
+    });
+
+    it('emits committee-redirect notice on non-empty F2-only candidate_id page on both surfaces in 1 request', async () => {
+      mockService.searchFilings.mockResolvedValueOnce({
+        pagination: { page: 1, pages: 1, count: 1, per_page: 20, is_count_exact: true },
+        results: [s8ga00180F2Row],
+      });
+
+      const result = await runToolContract(searchFilings, {
+        candidate_id: 'S8GA00180',
+        cycle: 2026,
+        min_receipt_date: '2026-11-01',
+      });
+
+      expect(result.isError).toBeFalsy();
+      expect(mockService.searchFilings).toHaveBeenCalledTimes(1);
+      const structured = result.structuredContent as { notice?: string; results: unknown[] };
+      expect(structured.results).toHaveLength(1);
+      expect(structured.notice).toContain('openfec_search_committees');
+      expect(structured.notice).toContain('committee_id alone');
+      expect(structured.notice).toContain('F99/FRQ');
+      expect(contentText(result)).toContain('openfec_search_committees');
+      expect(contentText(result)).toContain('committee_id alone');
+    });
+
+    it('emits committee-redirect notice on non-empty mixed F2/F99/FRQ candidate_id page in 1 request', async () => {
+      mockService.searchFilings.mockResolvedValueOnce({
+        pagination: { page: 1, pages: 1, count: 3, per_page: 20, is_count_exact: true },
+        results: s4vt00033MixedRows,
+      });
+
+      const result = await runToolContract(searchFilings, { candidate_id: 'S4VT00033' });
+
+      expect(result.isError).toBeFalsy();
+      expect(mockService.searchFilings).toHaveBeenCalledTimes(1);
+      const structured = result.structuredContent as { notice?: string; results: unknown[] };
+      expect(structured.results).toHaveLength(3);
+      expect(structured.notice).toContain('openfec_search_committees');
+      expect(structured.notice).toContain('committee_id alone');
+      expect(contentText(result)).toContain('openfec_search_committees');
+    });
+
+    it.each(['F2', 'f2', ' f2 '])(
+      'suppresses the redirect notice when form_type is %j on non-empty results',
+      async (formType) => {
+        mockService.searchFilings.mockResolvedValueOnce({
+          pagination: { page: 1, pages: 1, count: 1, per_page: 20, is_count_exact: true },
+          results: [s8ga00180F2Row],
+        });
+
+        const result = await runToolContract(searchFilings, {
+          candidate_id: 'S8GA00180',
+          form_type: formType,
+        });
+
+        expect(result.isError).toBeFalsy();
+        expect(mockService.searchFilings).toHaveBeenCalledTimes(1);
+        expect((result.structuredContent as { notice?: string }).notice).toBeUndefined();
+        expect(contentText(result)).not.toContain('committee_id alone');
+      },
+    );
+
+    it.each(['F2', 'f2', ' f2 '])(
+      'suppresses the redirect notice when form_type is %j on empty results',
+      async (formType) => {
+        mockService.searchFilings.mockResolvedValueOnce({
+          pagination: { page: 1, pages: 0, count: 0, per_page: 20, is_count_exact: true },
+          results: [],
+        });
+
+        const result = await runToolContract(searchFilings, {
+          candidate_id: 'S6GA00390',
+          form_type: formType,
+        });
+
+        expect(result.isError).toBeFalsy();
+        const structured = result.structuredContent as { notice?: string };
+        expect(structured.notice).toContain('Try removing the form_type or report_type filter');
+        expect(structured.notice).not.toContain('committee_id alone');
+        const formatted = formatText(searchFilings.format!(result.structuredContent as never));
+        expect(formatted).toContain('Try removing the form_type or report_type filter');
+        expect(formatted).not.toContain('committee_id alone');
+      },
+    );
+
+    it.each(['-F2', ' -f2 ', 'F99', 'F3', 'F6'])(
+      'does not suppress the redirect notice when form_type is %j on non-empty results',
+      async (formType) => {
+        mockService.searchFilings.mockResolvedValueOnce({
+          pagination: { page: 1, pages: 1, count: 2, per_page: 20, is_count_exact: true },
+          results: s4vt00033MixedRows.slice(1),
+        });
+
+        const result = await runToolContract(searchFilings, {
+          candidate_id: 'S4VT00033',
+          form_type: formType,
+        });
+
+        expect(result.isError).toBeFalsy();
+        const structured = result.structuredContent as { notice?: string };
+        expect(structured.notice).toContain('openfec_search_committees');
+        expect(structured.notice).toContain('committee_id alone');
+        expect(contentText(result)).toContain('committee_id alone');
+      },
+    );
+
+    it.each([
+      ['-F2', { candidate_id: 'S8GA00180', form_type: '-F2' }],
+      [
+        'F6 with most_recent: true',
+        { candidate_id: 'S8GA00180', form_type: 'F6', most_recent: true },
+      ],
+    ])('emits the redirect notice on empty %s results', async (_label, args) => {
+      mockService.searchFilings.mockResolvedValueOnce({
+        pagination: { page: 1, pages: 0, count: 0, per_page: 20, is_count_exact: true },
+        results: [],
+      });
+
+      const result = await runToolContract(searchFilings, args);
+
+      const structured = result.structuredContent as { notice?: string };
+      expect(structured.notice).toContain('No filings matched.');
+      expect(structured.notice).toContain('openfec_search_committees');
+      expect(structured.notice).toContain('committee_id alone');
+      expect(formatText(searchFilings.format!(result.structuredContent as never))).toContain(
+        'committee_id alone',
+      );
+    });
+
+    it.each([
+      ['without form_type', { candidate_id: 'S8GA00180', committee_id: 'C00718866', cycle: 2026 }],
+      [
+        'even with form_type F2',
+        { candidate_id: 'S8GA00180', committee_id: 'C00718866', form_type: 'F2' },
+      ],
+    ])(
+      'accepts candidate_id + committee_id (%s) and emits the mutually-exclusive-IDs hint on 0 rows',
+      async (_label, args) => {
+        mockService.searchFilings.mockResolvedValueOnce({
+          pagination: { page: 1, pages: 0, count: 0, per_page: 20, is_count_exact: true },
+          results: [],
+        });
+
+        const result = await runToolContract(searchFilings, args);
+
+        expect(result.isError).toBeFalsy();
+        expect(mockService.searchFilings).toHaveBeenCalledTimes(1);
+        expect(mockService.searchFilings.mock.calls[0]![0]).toMatchObject({
+          candidate_id: 'S8GA00180',
+          committee_id: 'C00718866',
+        });
+        const structured = result.structuredContent as { notice?: string };
+        expect(structured.notice).toContain('No filings matched.');
+        expect(structured.notice).toContain('never carry both');
+        expect(structured.notice).toContain('Drop candidate_id');
+        expect(structured.notice).toContain('drop committee_id');
+
+        const formatted = formatText(searchFilings.format!(result.structuredContent as never));
+        expect(formatted).toContain('No results found.');
+        expect(formatted).toContain('never carry both');
+        expect(formatted).toContain('Drop candidate_id');
+        expect(formatted).toContain('drop committee_id');
+      },
+    );
+
+    it('emits only the exhausted-position notice on an exhausted candidate_id page', async () => {
+      mockService.searchFilings.mockResolvedValueOnce({
+        pagination: { page: 5, pages: 2, count: 22, per_page: 20, is_count_exact: true },
+        results: [],
+      });
+
+      const result = await runToolContract(searchFilings, {
+        candidate_id: 'S8GA00180',
+        page: 5,
+      });
+
+      expect(result.isError).toBeFalsy();
+      const structured = result.structuredContent as { notice?: string };
+      expect(structured.notice).toBe(
+        'Page 5 is past the last page of this result set — 22 total across 2 page(s). Request page 2 or lower to read them.',
+      );
+      expect(structured.notice).not.toContain('openfec_search_committees');
+      const formatted = formatText(searchFilings.format!(result.structuredContent as never));
+      expect(formatted).toContain('No results at this position.');
+      expect(formatted).not.toContain('openfec_search_committees');
+    });
+
+    it('preserves odd-cycle + exhausted-position precedence without redirect notice on exhausted candidate_id page', async () => {
+      mockService.searchFilings.mockResolvedValueOnce({
+        pagination: { page: 5, pages: 2, count: 22, per_page: 20, is_count_exact: true },
+        results: [],
+      });
+
+      const result = await runToolContract(searchFilings, {
+        candidate_id: 'S8GA00180',
+        cycle: 2025,
+        page: 5,
+      });
+
+      const structured = result.structuredContent as { notice?: string };
+      expect(structured.notice).toContain('Cycle 2025 maps to 2026:');
+      expect(structured.notice).toContain('Page 5 is past the last page');
+      expect(structured.notice).not.toContain('openfec_search_committees');
+    });
+
+    it('emits only the exhausted-position notice on an exhausted candidate_id + committee_id page', async () => {
+      mockService.searchFilings.mockResolvedValueOnce({
+        pagination: { page: 3, pages: 1, count: 1, per_page: 20, is_count_exact: true },
+        results: [],
+      });
+
+      const result = await runToolContract(searchFilings, {
+        candidate_id: 'S8GA00180',
+        committee_id: 'C00718866',
+        page: 3,
+      });
+
+      const structured = result.structuredContent as { notice?: string };
+      expect(structured.notice).toContain('Page 3 is past the last page');
+      expect(structured.notice).not.toContain('never carry both');
+    });
+
+    it('composes odd-cycle, approximate-count, and candidate-scope notices in order on non-empty pages', async () => {
+      mockService.searchFilings.mockResolvedValueOnce({
+        pagination: { page: 1, pages: 100, count: 2000, per_page: 20, is_count_exact: false },
+        results: [s8ga00180F2Row],
+      });
+
+      const result = await runToolContract(searchFilings, {
+        candidate_id: 'S8GA00180',
+        cycle: 2025,
+      });
+
+      const structured = result.structuredContent as { notice?: string };
+      const notice = structured.notice ?? '';
+      const cycleIdx = notice.indexOf('Cycle 2025 maps to 2026:');
+      const approxIdx = notice.indexOf('The total is an upstream estimate');
+      const scopeIdx = notice.indexOf('candidate_id matches only filings');
+      expect(cycleIdx).toBe(0);
+      expect(approxIdx).toBeGreaterThan(cycleIdx);
+      expect(scopeIdx).toBeGreaterThan(approxIdx);
+      expect(contentText(result)).toContain('Cycle 2025 maps to 2026:');
+      expect(contentText(result)).toContain('The total is an upstream estimate');
+      expect(contentText(result)).toContain('candidate_id matches only filings');
+    });
+
+    it('composes odd-cycle with empty candidate_id and empty candidate_id + committee_id notices', async () => {
+      mockService.searchFilings.mockResolvedValueOnce({
+        pagination: { page: 1, pages: 0, count: 0, per_page: 20, is_count_exact: true },
+        results: [],
+      });
+      const candidateOnly = await runToolContract(searchFilings, {
+        candidate_id: 'S6GA00390',
+        cycle: 2025,
+      });
+      expect((candidateOnly.structuredContent as { notice?: string }).notice).toMatch(
+        /^Cycle 2025 maps to 2026:.*No filings matched\..*committee_id alone/,
+      );
+
+      mockService.searchFilings.mockResolvedValueOnce({
+        pagination: { page: 1, pages: 0, count: 0, per_page: 20, is_count_exact: true },
+        results: [],
+      });
+      const bothIds = await runToolContract(searchFilings, {
+        candidate_id: 'S8GA00180',
+        committee_id: 'C00718866',
+        cycle: 2025,
+      });
+      expect((bothIds.structuredContent as { notice?: string }).notice).toMatch(
+        /^Cycle 2025 maps to 2026:.*No filings matched\..*never carry both/,
+      );
+    });
+  });
 });
