@@ -7,7 +7,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.12.0-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/openfec-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.4.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/openfec-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/openfec-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.0.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-^1.4.4-f9f1e1.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.12.0-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/openfec-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/openfec-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/openfec-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-^1.4.4-f9f1e1.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -38,11 +38,11 @@ US federal campaign finance data from the FEC's OpenFEC API. Search candidates, 
 | `openfec_search_candidates` | Find federal candidates by name, state, office, party, or cycle; fetch one by FEC ID with financial totals |
 | `openfec_search_committees` | Find political committees by name, type, candidate affiliation, or state; fetch one by FEC ID |
 | `openfec_get_committee_totals` | Pre-aggregated financial totals for one committee by cycle, or ranked across committees of one entity type |
-| `openfec_search_contributions` | Itemized contributions (Schedule A) by recipient committee or by donor, or aggregates by size, state, employer, or occupation |
+| `openfec_search_contributions` | Itemized contributions (Schedule A) by recipient committee or by donor — processed or recent unprocessed e-filed receipts (`source: "efile"`) — or aggregates by size, state, employer, or occupation |
 | `openfec_search_disbursements` | Itemized committee spending (Schedule B), or aggregates by purpose or recipient |
 | `openfec_search_expenditures` | Independent expenditures (Schedule E) supporting or opposing candidates, itemized or totaled per candidate |
 | `openfec_search_coordinated_expenditures` | Coordinated party expenditures (Schedule F) made on behalf of a candidate |
-| `openfec_search_filings` | FEC filings and reports by committee, candidate, form type, or date range |
+| `openfec_search_filings` | FEC filings and reports by committee, form type, or date range (`candidate_id` matches filings under the candidate's own ID only) |
 | `openfec_lookup_elections` | Candidates in a federal race with their fundraising totals, every race covering a ZIP code, or an aggregate race summary |
 | `openfec_search_legal` | Advisory opinions, enforcement cases, alternative dispute resolutions, administrative fines, and statutes |
 | `openfec_get_legal_document` | One legal document in full, including the arrays search trims away, paged by entry when too large for one response |
@@ -99,8 +99,9 @@ The [openfec-guide](./skills/openfec-guide/SKILL.md) skill covers campaign-finan
 ### `openfec_search_contributions` <sub>tool</sub>
 
 - `itemized` (default) needs a scope: the recipient `committee_id` or a donor (`contributor_id`, `contributor_name`, or `contributor_employer`), combinable. It also filters by occupation, city, state, ZIP, date and amount ranges, and `is_individual`, up to 100 rows per page. `by_size` / `by_state` take a `committee_id` or `candidate_id`, `by_employer` / `by_occupation` a `committee_id`
+- Optional `source: "efile"` (itemized mode only; defaults to `"processed"`, rejected in aggregate modes) reads raw e-filed Schedule A receipts from `/schedules/schedule_a/efile/` (~4-month window by load date) before FEC processing catches up. Scoped by `committee_id`, `contributor_name`, or `contributor_employer` (prefer `committee_id` and amount bounds when sorting by amount — donor-only scans and unbounded amount sorts often hit upstream 504 timeouts), page-based via `page`/`pagination`, rejects processed-only inputs (`candidate_id`, `contributor_id`, `contributor_zip`, `is_individual`, `cycle`, `cursor`) and `contributor_state: "other"`, and keeps `filing` metadata on rows so callers can check `filing.is_amended` / `filing.most_recent` where amended reports appear alongside superseded filings under a new `file_number`
 - A donor-scoped page spans recipients: each recipient's record is in `committees`, keyed by `committee_id`, and a donor that is itself a committee is in `contributor_committees`. A broad `contributor_name` or `contributor_employer` without `committee_id` can time out upstream
-- The output `mode` becomes `by_size_candidate` or `by_state_candidate` when scoped by candidate, a different row shape whose totals cover the full election period ending in `cycle` (`election_full` is echoed). `by_size` rows carry `size_range` (bucket 0, `$200 and under (includes unitemized)`, has a null `count`); `by_size` and `by_state` with neither ID return one bucket per committee and cycle, and the `notice` says so. Itemized responses carry `next_cursor`, `count`, and `count_is_approximate`
+- The output `mode` becomes `by_size_candidate` or `by_state_candidate` when scoped by candidate, a different row shape whose totals cover the full election period ending in `cycle` (`election_full` is echoed). `by_size` rows carry `size_range` (bucket 0, `$200 and under (includes unitemized)`, has a null `count`); `by_size` and `by_state` with neither ID return one bucket per committee and cycle, and the `notice` says so. Processed itemized responses carry `next_cursor`, `count`, and `count_is_approximate`; e-file itemized and aggregate responses carry `pagination`
 - Memo entries (`memo_code` `X`) are labelled in the row header and counted in the page `notice`; leave them out of any sum
 - Typed errors: `itemized_requires_scope`, `aggregate_requires_committee_id`, `itemized_only_filters_in_aggregate_mode`, `inputs_not_applicable_to_mode`
 
@@ -131,8 +132,8 @@ The [openfec-guide](./skills/openfec-guide/SKILL.md) skill covers campaign-finan
 
 ### `openfec_search_filings` <sub>tool</sub>
 
-- Filters: committee_id, candidate_id, filer_name, form_type (F3, F3P, F3X, F24, F1, F2, F5, F6; one per call, a leading `-` excludes one, a list fails as `invalid_form_type`), report_type, report_year, cycle, is_amended, most_recent, and receipt date range; up to 100 rows per page
-- Current versions by default: `is_amended: false` for F5 and F6, `most_recent: true` otherwise, shown in `search_criteria`. A search without `form_type` leaves out F6 notices and F5 24/48-hour reports. `is_amended: true` lists superseded versions, and a superseded row's header ends `· superseded by N` or `· superseded`
+- Filters: committee_id, candidate_id, filer_name, form_type (F3, F3P, F3X, F24, F1, F2, F5, F6; one per call, a leading `-` excludes one, a list fails as `invalid_form_type`), report_type, report_year, cycle, is_amended, most_recent, and receipt date range; up to 100 rows per page. `candidate_id` matches only filings filed under the candidate's own ID (Form 2 statements and occasional candidate-level F99/FRQ notices), never committee reports — resolve the committee with `openfec_search_committees` and pass `committee_id` alone (combining both IDs matches nothing, and the `notice` says why; explicit `form_type: "F2"` suppresses the redirect notice)
+- Version default: `is_amended: false` for F5 and F6, OpenFEC's `most_recent: true` otherwise, shown in `search_criteria`. `most_recent: true` can still return superseded rows (`is_amended: true`, headed `· superseded`), which stay out of sums. A search without `form_type` leaves out F6 notices and F5 24/48-hour reports. `is_amended: true` lists superseded versions, and a superseded row's header ends `· superseded by N` or `· superseded`
 - Rows carry form and report type, financial totals, `amendment_indicator`, `pdf_url`, and `sub_id`, the filing identifier itemized rows carry as `link_id`
 
 ---
@@ -227,8 +228,8 @@ OpenFEC-specific:
 
 - Type-safe client for the [OpenFEC REST API](https://api.open.fec.gov/developers/) with retry and a configurable timeout; error messages have the API key stripped and HTTP failures carry recovery hints
 - Cycles are even years covering two calendar years (2024 = Jan 2023 – Dec 2024); an odd year maps to the even cycle that contains it, and the response says so in its `notice`. Itemized Schedule A/B/E default to the current cycle when `cycle` is omitted, and `election_full` (default true) widens a race or candidate total to the full election period (4yr president, 6yr senate, 2yr house)
-- Itemized disbursements scope to a `committee_id`, not a `candidate_id`; itemized contributions scope to the recipient `committee_id` or a donor (`contributor_id`, `contributor_name`, or `contributor_employer`), never a `candidate_id`. Committee `designation` and `principal_committees` reflect current designation only, so for a cycle's principal committee read `candidate_pcc_id` from `openfec_lookup_elections`
-- Itemized Schedule A/B/E page with an opaque `next_cursor`, valid only for an otherwise-identical call; other tools page by number, and legal search by offset
+- Itemized disbursements and committee filings in `openfec_search_filings` scope to a `committee_id`, not a `candidate_id`; itemized contributions scope to the recipient `committee_id` or a donor (`contributor_id`, `contributor_name`, or `contributor_employer`), never a `candidate_id`. Committee `designation` and `principal_committees` reflect current designation only, so for a cycle's principal committee read `candidate_pcc_id` from `openfec_lookup_elections`
+- Processed itemized Schedule A/B/E page with an opaque `next_cursor`, valid only for an otherwise-identical call; Schedule A `source: "efile"` and other tools page by number, and legal search by offset
 
 Agent-friendly output:
 
