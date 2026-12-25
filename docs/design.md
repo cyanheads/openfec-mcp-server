@@ -909,7 +909,8 @@ OpenFEC matches state, party, and committee code filters literally and answers a
   |:--|:--|:--|
   | `openfec_search_candidates` `state`, `party` | yes | no |
   | `openfec_search_committees` `state` / `party` | yes | yes / — |
-  | `contributor_state`, `recipient_state`, `committee_state` | yes | yes |
+  | `contributor_state`, processed / e-file | yes | yes / no |
+  | `recipient_state`, `committee_state` | yes | yes |
   | `candidate_office_state`, itemized / `by_candidate` | yes / no | yes / no |
   | `candidate_party` | yes | — |
   | `committee_type`, `committee_designation` | yes: kept, code upper-cased (`-o` → `-O`) | — |
