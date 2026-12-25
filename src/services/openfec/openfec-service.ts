@@ -246,6 +246,11 @@ const ENDPOINT_PARAMS: Record<string, ReadonlySet<string>> = {
     recipient_committee_designation min_load_date max_load_date per_page last_index sort
     sort_hide_null sort_null_only`),
 
+  '/schedules/schedule_a/efile/': paramSet(`
+    page per_page committee_id contributor_name contributor_city contributor_state
+    contributor_employer contributor_occupation image_number min_image_number max_image_number
+    min_amount max_amount min_date max_date sort sort_hide_null sort_null_only sort_nulls_last`),
+
   '/schedules/schedule_a/by_employer/': paramSet(`
     page per_page cycle employer committee_id sort sort_hide_null sort_null_only
     sort_nulls_last`),
@@ -1171,6 +1176,11 @@ export class OpenFecService {
     delivered = 0,
   ): Promise<SeekResult> {
     return this.fetchSeek('/schedules/schedule_a/', params, query, ctx, delivered);
+  }
+
+  /** Unprocessed e-filed Schedule A receipts from the last ~4 months (offset-paged). */
+  searchContributionsEfile(params: FecParams, ctx: Context): Promise<PageResult> {
+    return this.fetchPage('/schedules/schedule_a/efile/', params, ctx);
   }
 
   getContributionAggregates(mode: string, params: FecParams, ctx: Context): Promise<PageResult> {

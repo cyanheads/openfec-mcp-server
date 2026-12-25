@@ -16,6 +16,7 @@ const mockService = {
   searchCommittees: vi.fn(),
   getCommittee: vi.fn(),
   searchContributions: vi.fn(),
+  searchContributionsEfile: vi.fn(),
   getContributionAggregates: vi.fn(),
   searchDisbursements: vi.fn(),
   getDisbursementAggregates: vi.fn(),
@@ -35,6 +36,7 @@ vi.mock('@/services/openfec/openfec-service.js', async (importOriginal) => ({
   getOpenFecService: () => mockService,
 }));
 
+import { validateDefinitions } from '@cyanheads/mcp-ts-core/linter';
 import { searchContributions } from '@/mcp-server/tools/definitions/search-contributions.tool.js';
 import { cursorQuery, encodeCursor } from '@/services/openfec/openfec-service.js';
 import { contractFailure, declaredRecovery } from './contract-failure.js';
@@ -113,10 +115,22 @@ const callContract = async (
   const result = await runToolContract(searchContributions, input);
   expect(result.isError).toBeFalsy();
   const structured = result.structuredContent as {
+    source?: 'processed' | 'efile';
+    mode: string;
     results: Record<string, unknown>[];
     committee?: Record<string, unknown>;
     committees?: Record<string, Record<string, unknown>>;
     contributor_committees?: Record<string, Record<string, unknown>>;
+    pagination?: {
+      page: number;
+      pages: number;
+      count: number;
+      per_page: number;
+      count_is_approximate?: boolean;
+    };
+    next_cursor?: string | null;
+    count?: number;
+    count_is_approximate?: boolean;
     notice?: string;
     search_criteria: Record<string, unknown>;
   };
@@ -1577,6 +1591,714 @@ describe('searchContributions', () => {
       expect(structured.search_criteria).toMatchObject({ cycle: 2024 });
       expect(structured).not.toHaveProperty('notice');
       expect(text).not.toContain('maps to');
+    });
+  });
+
+  describe('default processed and aggregate output preservation (characterization)', () => {
+    it('omits source from output and search_criteria when source is omitted in itemized mode', async () => {
+      mockService.searchContributions.mockResolvedValueOnce(seekPage([contributionRecord()]));
+
+      const { structured, text } = await callContract({
+        mode: 'itemized',
+        committee_id: 'C00953398',
+        cycle: 2026,
+      });
+
+      expect('source' in structured).toBe(false);
+      expect(structured.search_criteria).toEqual({
+        mode: 'itemized',
+        committee_id: 'C00953398',
+        cycle: 2026,
+      });
+      expect(mockService.searchContributions.mock.calls[0]![1]).toEqual({
+        scope: 'openfec_search_contributions',
+        args: { mode: 'itemized', committee_id: 'C00953398', cycle: '2026' },
+      });
+      expect(text).not.toContain('**Source:**');
+    });
+
+    it('omits source from output and search_criteria in aggregate modes', async () => {
+      mockService.getContributionAggregates.mockResolvedValueOnce(
+        aggregatePage([aggregateRecord()]),
+      );
+
+      const { structured, text } = await callContract({
+        mode: 'by_size',
+        committee_id: 'C00953398',
+        cycle: 2026,
+      });
+
+      expect('source' in structured).toBe(false);
+      expect(structured.search_criteria).toEqual({
+        mode: 'by_size',
+        committee_id: 'C00953398',
+        cycle: 2026,
+      });
+      expect(text).not.toContain('**Source:**');
+    });
+  });
+
+  describe('e-file source (schedule_a/efile)', () => {
+    /** Live upstream e-file Schedule A row shape (C00953398). */
+    const smpEfileRow = () => ({
+      amendment_indicator: 'A',
+      back_reference_schedule_name: null,
+      back_reference_transaction_id: null,
+      committee: {
+        affiliated_committee_name: 'SMP',
+        candidate_ids: [],
+        city: 'WASHINGTON',
+        committee_id: 'C00953398',
+        committee_type: 'O',
+        committee_type_full: 'Super PAC (Independent Expenditure-Only)',
+        cycle: 2026,
+        cycles: [2026],
+        designation: 'U',
+        designation_full: 'Unauthorized',
+        name: 'THE GEORGIA WAY',
+        state: 'DC',
+        treasurer_name: 'LAMBE, REBECCA',
+      },
+      committee_id: 'C00953398',
+      conduit_committee_id: 'C00484642',
+      conduit_committee_name: 'SMP',
+      contribution_receipt_amount: 1_500_000,
+      contribution_receipt_date: '2026-10-02',
+      contributor_aggregate_ytd: 8_500_000,
+      contributor_city: 'Washington',
+      contributor_employer: null,
+      contributor_name: 'SMP,',
+      contributor_occupation: null,
+      contributor_state: 'DC',
+      contributor_zip: '200051502',
+      cycle: 2026,
+      entity_type: 'PAC',
+      file_number: 2039998,
+      filing: {
+        amended_by: null,
+        amendment_chain: [2039998],
+        amendment_number: 0,
+        amends_file: null,
+        committee_id: 'C00953398',
+        committee_name: 'THE GEORGIA WAY',
+        coverage_end_date: '2026-10-14',
+        coverage_start_date: '2026-10-01',
+        document_description: 'PRE-GENERAL 2026',
+        file_number: 2039998,
+        filed_date: '2026-10-22',
+        form_type: 'F3XN',
+        is_amended: false,
+        load_timestamp: '2026-10-22T22:30:26',
+        most_recent: true,
+        most_recent_filing: 2039998,
+        pdf_url: 'https://docquery.fec.gov/pdf/727/202610229945116727/202610229945116727.pdf',
+      },
+      image_number: '202610229945116732',
+      line_number: '12',
+      load_timestamp: '2026-10-22T22:30:26',
+      memo_code: null,
+      memo_text: null,
+      report_type: 'F3XN',
+      transaction_id: '6788105',
+    });
+
+    /** Live upstream e-file rows showing amended/superseded filing overlap and a memo entry (DCCC). */
+    const dcccOverlapRows = () => [
+      {
+        committee: {
+          committee_id: 'C00000935',
+          name: 'DCCC',
+          committee_type_full: 'Party - Qualified',
+          state: 'DC',
+        },
+        committee_id: 'C00000935',
+        contribution_receipt_amount: 35_700,
+        contribution_receipt_date: '2026-10-14',
+        contributor_name: 'MCCULLOUGH,  EDWARD',
+        contributor_state: 'NM',
+        file_number: 2059875,
+        filing: {
+          amended_by: null,
+          amendment_chain: [2038977, 2059875],
+          amendment_number: 1,
+          amends_file: 2038977,
+          file_number: 2059875,
+          is_amended: false,
+          most_recent: true,
+          most_recent_filing: 2059875,
+        },
+        memo_code: null,
+        transaction_id: '47913420',
+      },
+      {
+        committee: {
+          committee_id: 'C00000935',
+          name: 'DCCC',
+          committee_type_full: 'Party - Qualified',
+          state: 'DC',
+        },
+        committee_id: 'C00000935',
+        contribution_receipt_amount: 82_000,
+        contribution_receipt_date: '2026-10-14',
+        contributor_name: 'NEW DEMOCRAT COALITION ACTION FUND,',
+        contributor_state: 'DC',
+        file_number: 2059875,
+        filing: {
+          amended_by: null,
+          amendment_chain: [2038977, 2059875],
+          amendment_number: 1,
+          amends_file: 2038977,
+          file_number: 2059875,
+          is_amended: false,
+          most_recent: true,
+          most_recent_filing: 2059875,
+        },
+        memo_code: 'X',
+        memo_text: 'NOTE: TOTAL CONTRIBUTION(S) EARMARKED THROUGH THIS ORGANIZATION.',
+        transaction_id: '47883204E',
+      },
+      {
+        committee: {
+          committee_id: 'C00000935',
+          name: 'DCCC',
+          committee_type_full: 'Party - Qualified',
+          state: 'DC',
+        },
+        committee_id: 'C00000935',
+        contribution_receipt_amount: 35_700,
+        contribution_receipt_date: '2026-10-14',
+        contributor_name: 'MCCULLOUGH,  EDWARD',
+        contributor_state: 'NM',
+        file_number: 2038977,
+        filing: {
+          amended_by: 2059875,
+          amendment_chain: [2038977],
+          amendment_number: 0,
+          amends_file: null,
+          file_number: 2038977,
+          is_amended: true,
+          most_recent: false,
+          most_recent_filing: 2059875,
+        },
+        memo_code: null,
+        transaction_id: '47913420',
+      },
+    ];
+
+    const EFILE_SUPPORTED_INPUTS = [
+      'mode',
+      'source',
+      'committee_id',
+      'contributor_name',
+      'contributor_employer',
+      'contributor_occupation',
+      'contributor_city',
+      'contributor_state',
+      'min_date',
+      'max_date',
+      'min_amount',
+      'max_amount',
+      'sort',
+      'page',
+      'per_page',
+    ];
+
+    it('routes source: "efile" to searchContributionsEfile, hoists committee, keeps filing, and renders both surfaces', async () => {
+      mockService.searchContributionsEfile.mockResolvedValueOnce(
+        aggregatePage([smpEfileRow()], { page: 1, pages: 1, count: 1, is_count_exact: true }),
+      );
+
+      const { structured, text } = await callContract({
+        committee_id: 'C00953398',
+        source: 'efile',
+        min_date: '2026-10-01',
+      });
+
+      expect(mockService.searchContributionsEfile).toHaveBeenCalledOnce();
+      expect(mockService.searchContributions).not.toHaveBeenCalled();
+      expect(mockService.searchContributionsEfile.mock.calls[0]![0]).toEqual({
+        committee_id: 'C00953398',
+        min_date: '2026-10-01',
+        page: 1,
+        per_page: 20,
+      });
+
+      expect(structured.source).toBe('efile');
+      expect(structured.mode).toBe('itemized');
+      expect(structured.committee).toMatchObject({
+        committee_id: 'C00953398',
+        name: 'THE GEORGIA WAY',
+      });
+      expect(structured).not.toHaveProperty('committees');
+      expect(structured).not.toHaveProperty('next_cursor');
+      expect(structured).not.toHaveProperty('count');
+      expect(structured).not.toHaveProperty('count_is_approximate');
+      expect(structured.pagination).toEqual({ page: 1, pages: 1, count: 1, per_page: 20 });
+      expect(structured.search_criteria).toEqual({
+        mode: 'itemized',
+        source: 'efile',
+        committee_id: 'C00953398',
+        min_date: '2026-10-01',
+      });
+
+      const row = structured.results[0]!;
+      expect(row).not.toHaveProperty('committee');
+      expect(row).not.toHaveProperty('memo_code');
+      expect(row.file_number).toBe(2039998);
+      expect(row.contribution_receipt_amount).toBe(1_500_000);
+      expect(row.filing).toMatchObject({
+        file_number: 2039998,
+        amendment_number: 0,
+        is_amended: false,
+        most_recent: true,
+      });
+      expect(row.filing).not.toHaveProperty('amended_by');
+
+      expect(structured.notice).toContain('~4 months');
+      expect(structured.notice).toContain('unnormalized');
+      expect(structured.notice).toContain('file_number');
+      expect(structured.notice).toContain('filing.is_amended');
+      expect(structured.notice).toContain('filing.most_recent');
+      expect(structured.notice).not.toContain('upstream estimate');
+
+      expect(text).toContain('**Mode:** itemized');
+      expect(text).toContain('**Source:** efile');
+      expect(text).toContain(
+        '**Committee (applies to every row below):** THE GEORGIA WAY (C00953398)',
+      );
+      expect(text).toContain('**SMP,**');
+      expect(text).toContain('file_number: 2039998');
+      expect(text).toContain('filing:');
+      expect(text).toContain('_Page 1 of 1 · 1 total · 20 per page_');
+      expect(text).toContain(
+        '_Search criteria: mode=itemized · source=efile · committee_id=C00953398 · min_date=2026-10-01_',
+      );
+      expect(text).toContain(structured.notice!);
+    });
+
+    it('preserves amended and superseded filing metadata and composes memo_code "X" notices on e-file rows', async () => {
+      mockService.searchContributionsEfile.mockResolvedValueOnce(
+        aggregatePage(dcccOverlapRows(), { page: 1, pages: 5, count: 98, is_count_exact: true }),
+      );
+
+      const { structured, text } = await callContract({
+        committee_id: 'C00000935',
+        source: 'efile',
+        min_date: '2026-10-01',
+        max_date: '2026-10-14',
+        min_amount: 30_000,
+      });
+
+      expect(
+        structured.results.map((r) => (r.filing as Record<string, unknown>).is_amended),
+      ).toEqual([false, false, true]);
+      expect(
+        structured.results.map((r) => (r.filing as Record<string, unknown>).most_recent),
+      ).toEqual([true, true, false]);
+      expect(structured.notice).toContain('filing.is_amended');
+      expect(structured.notice).toContain('1 of 3 rows on this page are memo entries');
+      expect(text).toContain('**NEW DEMOCRAT COALITION ACTION FUND,** · memo entry');
+      expect(text).toContain('**MCCULLOUGH,  EDWARD**\n');
+      expect(text).not.toContain('**MCCULLOUGH,  EDWARD** · memo entry');
+      expect(text).toContain('1 of 3 rows on this page are memo entries');
+    });
+
+    it('composes approximate-count and mixed-memo notices when e-file reports is_count_exact: false', async () => {
+      mockService.searchContributionsEfile.mockResolvedValueOnce(
+        aggregatePage(dcccOverlapRows().slice(0, 2), {
+          page: 1,
+          pages: 170_646,
+          count: 3_412_902,
+          is_count_exact: false,
+        }),
+      );
+
+      const { structured, text } = await callContract({
+        committee_id: 'C00000935',
+        source: 'efile',
+        min_date: '2026-10-01',
+      });
+
+      expect(structured.pagination?.count_is_approximate).toBe(true);
+      expect(structured.notice).toContain('filing.is_amended');
+      expect(structured.notice).toContain(APPROXIMATE_NOTICE);
+      expect(structured.notice).toContain('1 of 2 rows on this page are memo entries');
+      expect(text).toContain('_Page 1 of 170646 · ≈3412902 total (approximate) · 20 per page_');
+    });
+
+    it('marks an all-memo e-file page row by row without adding a mixed-page memo sentence', async () => {
+      mockService.searchContributionsEfile.mockResolvedValueOnce(
+        aggregatePage([dcccOverlapRows()[1]!], {
+          page: 1,
+          pages: 1,
+          count: 1,
+          is_count_exact: true,
+        }),
+      );
+
+      const { structured, text } = await callContract({
+        committee_id: 'C00000935',
+        source: 'efile',
+      });
+
+      expect(structured.notice).toContain('filing.is_amended');
+      expect(structured.notice).not.toContain('memo entries');
+      expect(text).toContain('**NEW DEMOCRAT COALITION ACTION FUND,** · memo entry');
+    });
+
+    it('collects committees map (without hoisting) on donor-scoped e-file calls and forwards all supported filters', async () => {
+      mockService.searchContributionsEfile.mockResolvedValueOnce(
+        aggregatePage(
+          [
+            smpEfileRow(),
+            {
+              ...dcccOverlapRows()[0]!,
+              contributor_name: 'SMP,',
+            },
+          ],
+          { page: 2, pages: 3, count: 5, per_page: 2, is_count_exact: true },
+        ),
+      );
+
+      const { structured, text } = await callContract({
+        source: 'efile',
+        contributor_name: 'SMP',
+        contributor_employer: 'ACME',
+        contributor_occupation: 'PARTNER',
+        contributor_city: 'WASHINGTON',
+        contributor_state: '-CA',
+        min_date: '2026-10-01',
+        max_date: '2026-10-31',
+        min_amount: 1000,
+        max_amount: 2_000_000,
+        sort: '-contribution_receipt_amount',
+        page: 2,
+        per_page: 2,
+      });
+
+      expect(mockService.searchContributionsEfile.mock.calls[0]![0]).toEqual({
+        contributor_name: 'SMP',
+        contributor_employer: 'ACME',
+        contributor_occupation: 'PARTNER',
+        contributor_city: 'WASHINGTON',
+        contributor_state: '-CA',
+        min_date: '2026-10-01',
+        max_date: '2026-10-31',
+        min_amount: 1000,
+        max_amount: 2_000_000,
+        sort: '-contribution_receipt_amount',
+        page: 2,
+        per_page: 2,
+      });
+
+      expect(structured).not.toHaveProperty('committee');
+      expect(Object.keys(structured.committees ?? {}).sort()).toEqual(['C00000935', 'C00953398']);
+      expect(structured.pagination).toEqual({ page: 2, pages: 3, count: 5, per_page: 2 });
+      expect(text).toContain('**Source:** efile');
+      expect(text).toContain('committee_id: C00953398 (THE GEORGIA WAY)');
+      expect(text).toContain('committee_id: C00000935 (DCCC)');
+      expect(text).toContain(
+        "**Committees referenced above** — each row's committee_id names its entry:",
+      );
+    });
+
+    it('reports exhausted e-file pages on both surfaces without the e-file caveat or empty hint', async () => {
+      mockService.searchContributionsEfile.mockResolvedValueOnce(
+        aggregatePage([], { page: 99, pages: 1, count: 5, per_page: 20, is_count_exact: true }),
+      );
+
+      const { structured, text } = await callContract({
+        committee_id: 'C00953398',
+        source: 'efile',
+        page: 99,
+      });
+
+      const expected =
+        'Page 99 is past the last page of this result set — 5 total across 1 page(s). Request page 1 or lower to read them.';
+      expect(structured.source).toBe('efile');
+      expect(structured.notice).toBe(expected);
+      expect(text).toContain('No results at this position.');
+      expect(text).toContain('**Mode:** itemized');
+      expect(text).toContain('**Source:** efile');
+      expect(text).toContain(expected);
+      expect(text).not.toContain('source "processed"');
+    });
+
+    it('suggests source "processed" on both surfaces when an e-file query matches zero rows', async () => {
+      mockService.searchContributionsEfile.mockResolvedValueOnce(
+        aggregatePage([], { page: 1, pages: 0, count: 0, per_page: 20, is_count_exact: true }),
+      );
+
+      const { structured, text } = await callContract({
+        committee_id: 'C00953398',
+        source: 'efile',
+        min_date: '2026-10-01',
+      });
+
+      expect(structured.source).toBe('efile');
+      expect(structured.notice).toContain('source "processed"');
+      expect(structured.notice).toContain('~4 months');
+      expect(text).toContain('No results found.');
+      expect(text).toContain('**Mode:** itemized');
+      expect(text).toContain('**Source:** efile');
+      expect(text).toContain(structured.notice!);
+    });
+
+    it('handles explicit source: "processed" with omitted output source and cursor round-trip', async () => {
+      mockService.searchContributions
+        .mockResolvedValueOnce(seekPage([contributionRecord()], { count: 2, per_page: 1 }, 'tok'))
+        .mockResolvedValueOnce(seekPage([contributionRecord()], { count: 2, per_page: 1 }, null));
+
+      const first = await callContract({
+        committee_id: 'C00953398',
+        source: 'processed',
+        cycle: 2026,
+      });
+
+      expect(mockService.searchContributions).toHaveBeenCalledTimes(1);
+      expect(mockService.searchContributionsEfile).not.toHaveBeenCalled();
+      expect('source' in first.structured).toBe(false);
+      expect(first.structured.search_criteria).toMatchObject({
+        mode: 'itemized',
+        source: 'processed',
+        committee_id: 'C00953398',
+        cycle: 2026,
+      });
+
+      const issued = encodeCursor(
+        { last_index: '999', last_contribution_receipt_date: '2026-09-28' },
+        mockService.searchContributions.mock.calls[0]![1],
+        1,
+      );
+      await callContract({
+        committee_id: 'C00953398',
+        source: 'processed',
+        cycle: 2026,
+        cursor: issued,
+      });
+
+      expect(mockService.searchContributions.mock.calls[1]![0]).toMatchObject({
+        last_index: '999',
+        last_contribution_receipt_date: '2026-09-28',
+      });
+    });
+
+    it('lists source in processed itemized supported_inputs when page is rejected', async () => {
+      const err = await contractFailure(searchContributions, {
+        mode: 'itemized',
+        source: 'processed',
+        committee_id: 'C00953398',
+        page: 2,
+      });
+
+      expect(err.data).toMatchObject({
+        reason: 'inputs_not_applicable_to_mode',
+        inapplicable_inputs: ['page'],
+      });
+      expect(err.data.supported_inputs).toContain('source');
+      expect(mockService.searchContributions).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['by_size', 'efile', {}],
+      ['by_size', 'processed', { committee_id: 'C00953398' }],
+      ['by_state', 'efile', { committee_id: 'C00953398' }],
+      ['by_state', 'processed', { candidate_id: 'P00003392' }],
+      ['by_employer', 'efile', { committee_id: 'C00953398' }],
+      ['by_employer', 'processed', { committee_id: 'C00953398' }],
+      ['by_occupation', 'efile', { committee_id: 'C00953398' }],
+      ['by_occupation', 'processed', { committee_id: 'C00953398' }],
+    ] as const)(
+      'rejects %s aggregate mode with explicit source "%s" before dispatch',
+      async (mode, source, scope) => {
+        const err = await contractFailure(searchContributions, { mode, source, ...scope });
+
+        expect(err.data).toMatchObject({
+          reason: 'itemized_only_filters_in_aggregate_mode',
+          inapplicable_inputs: ['source'],
+        });
+        expect(mockService.getContributionAggregates).not.toHaveBeenCalled();
+        expect(mockService.searchContributionsEfile).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([
+      ['candidate_id', { candidate_id: 'P00003392' }],
+      ['contributor_id', { contributor_id: 'C00484642' }],
+      ['contributor_zip', { contributor_zip: '20005' }],
+      ['is_individual', { is_individual: false }],
+      ['cycle (even)', { cycle: 2026 }],
+      ['cycle (odd — no odd-cycle mapping)', { cycle: 2023 }],
+      ['cursor', { cursor: 'opaque-cursor' }],
+    ] as const)(
+      'rejects inapplicable e-file input %s before scope check or odd-cycle mapping',
+      async (_label, extra) => {
+        // Deliberately omit committee_id/name/employer to verify inapplicable check runs BEFORE scope check.
+        const err = await contractFailure(searchContributions, {
+          mode: 'itemized',
+          source: 'efile',
+          ...extra,
+        });
+
+        expect(err.data).toMatchObject({
+          reason: 'inputs_not_applicable_to_mode',
+          inapplicable_inputs: Object.keys(extra),
+          supported_inputs: EFILE_SUPPORTED_INPUTS,
+        });
+        expect(mockService.searchContributionsEfile).not.toHaveBeenCalled();
+        expect(mockService.searchContributions).not.toHaveBeenCalled();
+      },
+    );
+
+    it('reports multiple inapplicable e-file inputs together even when committee_id is also supplied', async () => {
+      const err = await contractFailure(searchContributions, {
+        source: 'efile',
+        committee_id: 'C00953398',
+        cycle: 2026,
+        contributor_zip: '20005',
+        is_individual: true,
+      });
+
+      expect(err.data).toMatchObject({
+        reason: 'inputs_not_applicable_to_mode',
+        inapplicable_inputs: ['contributor_zip', 'is_individual', 'cycle'],
+        supported_inputs: EFILE_SUPPORTED_INPUTS,
+      });
+      expect(mockService.searchContributionsEfile).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['no scope', {}],
+      ['occupation only', { contributor_occupation: 'PARTNER' }],
+      ['state and dates only', { contributor_state: 'DC', min_date: '2026-10-01' }],
+      ['blank committee_id', { committee_id: '' }],
+      ['whitespace contributor_name', { contributor_name: '   ' }],
+      ['whitespace contributor_employer', { contributor_employer: '\t' }],
+    ])(
+      'rejects unscoped e-file call (%s) with itemized_requires_scope naming the 3 e-file scopes',
+      async (_label, filters) => {
+        const err = await contractFailure(searchContributions, {
+          mode: 'itemized',
+          source: 'efile',
+          ...filters,
+        });
+
+        expect(err.data).toMatchObject({ reason: 'itemized_requires_scope' });
+        expect(err.message).toContain('committee_id');
+        expect(err.message).toContain('contributor_name');
+        expect(err.message).toContain('contributor_employer');
+        expect(err.data.recovery?.hint).not.toContain('contributor_id');
+        expect(mockService.searchContributionsEfile).not.toHaveBeenCalled();
+      },
+    );
+
+    it('validates committee_id format and date/amount ranges before e-file dispatch', async () => {
+      const badId = await contractFailure(searchContributions, {
+        source: 'efile',
+        committee_id: 'NOT-A-COMMITTEE',
+      });
+      expect(badId.data).toMatchObject({ reason: 'invalid_committee_id' });
+
+      const badRange = await contractFailure(searchContributions, {
+        source: 'efile',
+        committee_id: 'C00953398',
+        min_date: '2026-10-31',
+        max_date: '2026-10-01',
+      });
+      expect(badRange.data).toMatchObject({ reason: 'invalid_range' });
+
+      const badAmount = await contractFailure(searchContributions, {
+        source: 'efile',
+        committee_id: 'C00953398',
+        min_amount: 5000,
+        max_amount: 1000,
+      });
+      expect(badAmount.data).toMatchObject({ reason: 'invalid_range' });
+
+      expect(mockService.searchContributionsEfile).not.toHaveBeenCalled();
+    });
+
+    it.each(['DC', 'dc', '-DC', '-ca'])(
+      'accepts valid e-file contributor_state %s',
+      async (state) => {
+        mockService.searchContributionsEfile.mockResolvedValueOnce(
+          aggregatePage([smpEfileRow()], { page: 1, pages: 1, count: 1, is_count_exact: true }),
+        );
+
+        await callContract({
+          committee_id: 'C00953398',
+          source: 'efile',
+          contributor_state: state,
+        });
+
+        expect(mockService.searchContributionsEfile.mock.calls[0]![0].contributor_state).toBe(
+          state,
+        );
+      },
+    );
+
+    it.each(['other', 'OTHER', '-other', 'Georgia', '--DC', '-'])(
+      'rejects unsupported e-file contributor_state %s with invalid_state_code',
+      async (state) => {
+        const err = await contractFailure(searchContributions, {
+          committee_id: 'C00953398',
+          source: 'efile',
+          contributor_state: state,
+        });
+
+        expect(err.data).toMatchObject({
+          reason: 'invalid_state_code',
+          field: 'contributor_state',
+          value: state,
+        });
+        expect(mockService.searchContributionsEfile).not.toHaveBeenCalled();
+      },
+    );
+
+    it('renders sparse e-file rows without crashing or fabricating missing fields', () => {
+      const blocks = searchContributions.format!({
+        source: 'efile',
+        mode: 'itemized',
+        results: [{ contribution_receipt_amount: 500 }],
+        pagination: { page: 1, pages: 1, count: 1, per_page: 20 },
+        search_criteria: { mode: 'itemized', source: 'efile', committee_id: 'C00953398' },
+      });
+
+      const text = formatText(blocks);
+      expect(text).toContain('**Mode:** itemized');
+      expect(text).toContain('**Source:** efile');
+      expect(text).toContain('**Unknown**');
+      expect(text).toContain('contribution_receipt_amount: 500');
+      expect(text).toContain('_Page 1 of 1 · 1 total · 20 per page_');
+    });
+
+    it('renders every optional output field together and passes mcp-ts-core definition lint (including format-parity)', () => {
+      const blocks = searchContributions.format!({
+        source: 'efile',
+        mode: 'itemized',
+        results: [contributionRecord()],
+        committee: nestedCommittee('C00953398'),
+        committees: { C00000935: nestedCommittee('C00000935') },
+        contributor_committees: { C00484642: nestedCommittee('C00484642') },
+        next_cursor: 'cursor-token',
+        count: 100,
+        count_is_approximate: true,
+        pagination: { page: 1, pages: 5, count: 100, per_page: 20, count_is_approximate: true },
+        search_criteria: { mode: 'itemized', source: 'efile', committee_id: 'C00953398' },
+      });
+      const text = formatText(blocks);
+      expect(text).toContain('**Mode:** itemized');
+      expect(text).toContain('**Source:** efile');
+      expect(text).toContain('COMMITTEE C00953398');
+      expect(text).toContain('COMMITTEE C00000935');
+      expect(text).toContain('COMMITTEE C00484642');
+      expect(text).toContain('next_cursor: `cursor-token`');
+      expect(text).toContain('≈100 total contributions (approximate)');
+      expect(text).toContain('_Page 1 of 5 · ≈100 total (approximate) · 20 per page_');
+
+      const report = validateDefinitions({ tools: [searchContributions] });
+      expect(report.errors).toEqual([]);
+      expect(report.warnings).toEqual([]);
     });
   });
 });

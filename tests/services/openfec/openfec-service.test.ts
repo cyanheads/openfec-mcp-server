@@ -636,6 +636,102 @@ describe('OpenFecService', () => {
     });
   });
 
+  describe('searchContributionsEfile', () => {
+    it('queries /schedules/schedule_a/efile/ with page pagination in one upstream request', async () => {
+      const efileRow = {
+        committee_id: 'C00953398',
+        contributor_name: 'SMP,',
+        contribution_receipt_amount: 1_500_000,
+        contribution_receipt_date: '2026-10-02',
+        contributor_aggregate_ytd: 8_500_000,
+        file_number: 2039998,
+        load_timestamp: '2026-10-22T22:30:26',
+        filing: { file_number: 2039998, is_amended: false, most_recent: true },
+      };
+      mockFetch.mockResolvedValueOnce(
+        jsonBody({
+          api_version: '1.0',
+          pagination: { count: 1, is_count_exact: true, page: 1, pages: 1, per_page: 20 },
+          results: [efileRow],
+        }) as never,
+      );
+
+      const result = await svc.searchContributionsEfile(
+        { committee_id: 'C00953398', min_date: '2026-10-01', page: 1, per_page: 20 },
+        ctx,
+      );
+
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      const url = new URL(mockFetch.mock.calls[0]![0] as string);
+      expect(url.pathname).toBe('/v1/schedules/schedule_a/efile/');
+      expect(url.searchParams.get('committee_id')).toBe('C00953398');
+      expect(url.searchParams.get('min_date')).toBe('2026-10-01');
+      expect(url.searchParams.get('page')).toBe('1');
+      expect(url.searchParams.get('per_page')).toBe('20');
+      expect(result).toEqual({
+        pagination: { page: 1, pages: 1, count: 1, per_page: 20, is_count_exact: true },
+        results: [efileRow],
+      });
+    });
+
+    it('preserves is_count_exact: false and exhausted pages from upstream', async () => {
+      mockFetch.mockResolvedValueOnce(
+        jsonBody({
+          api_version: '1.0',
+          pagination: {
+            count: 3_412_902,
+            is_count_exact: false,
+            page: 1,
+            pages: 170_646,
+            per_page: 20,
+          },
+          results: [{ contributor_name: 'SANDESARA,  YASH', contribution_receipt_amount: 35_000 }],
+        }) as never,
+      );
+      mockFetch.mockResolvedValueOnce(
+        jsonBody({
+          api_version: '1.0',
+          pagination: { count: 5, is_count_exact: true, page: 99, pages: 1, per_page: 20 },
+          results: [],
+        }) as never,
+      );
+
+      const approx = await svc.searchContributionsEfile(
+        { committee_id: 'C00000935', page: 1, per_page: 20 },
+        ctx,
+      );
+      const exhausted = await svc.searchContributionsEfile(
+        { committee_id: 'C00953398', page: 99, per_page: 20 },
+        ctx,
+      );
+
+      expect(approx.pagination).toEqual({
+        page: 1,
+        pages: 170_646,
+        count: 3_412_902,
+        per_page: 20,
+        is_count_exact: false,
+      });
+      expect(exhausted).toEqual({
+        pagination: { page: 99, pages: 1, count: 5, per_page: 20, is_count_exact: true },
+        results: [],
+      });
+    });
+
+    it('rejects unknown e-file parameters before sending a request', async () => {
+      const err = (await svc
+        .searchContributionsEfile({ committee_id: 'C00953398', file_number: 2039998 }, ctx)
+        .catch((e: unknown) => e)) as McpError;
+
+      expect(err).toBeInstanceOf(McpError);
+      expect(err.data).toMatchObject({
+        endpoint: '/schedules/schedule_a/efile/',
+        unknown_parameters: ['file_number'],
+      });
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+  });
+
   describe('getContributionAggregates', () => {
     it('routes to correct path for each mode', async () => {
       const modes: Record<string, string> = {
@@ -1012,6 +1108,63 @@ describe('isTransientFecError', () => {
   it('still classifies raw socket failures by message', async () => {
     const isTransient = await classify();
     expect(isTransient(new Error('fetch failed: ECONNRESET'))).toBe(true);
+  });
+});
+
+describe('schedule_a/efile parameter guard', () => {
+  it('accepts all 19 OpenAPI query parameters for /schedules/schedule_a/efile/', () => {
+    expect(() =>
+      assertKnownParams('/schedules/schedule_a/efile/', {
+        page: 1,
+        per_page: 20,
+        committee_id: 'C00953398',
+        contributor_name: 'SMP',
+        contributor_city: 'WASHINGTON',
+        contributor_state: '-CA',
+        contributor_employer: 'ACME',
+        contributor_occupation: 'PARTNER',
+        image_number: '202610229945116732',
+        min_image_number: '202610010000000000',
+        max_image_number: '202612319999999999',
+        min_amount: 1000,
+        max_amount: 5000000,
+        min_date: '2026-10-01',
+        max_date: '2026-10-31',
+        sort: '-contribution_receipt_date',
+        sort_hide_null: false,
+        sort_null_only: false,
+        sort_nulls_last: true,
+      }),
+    ).not.toThrow();
+  });
+
+  it('rejects processed-only and ignored parameters on /schedules/schedule_a/efile/', () => {
+    let err: McpError | undefined;
+    try {
+      assertKnownParams('/schedules/schedule_a/efile/', {
+        committee_id: 'C00953398',
+        file_number: 2039998,
+        two_year_transaction_period: 2026,
+        contributor_id: 'C00484642',
+        contributor_zip: '20005',
+        is_individual: true,
+        last_index: '123',
+      });
+    } catch (e) {
+      err = e as McpError;
+    }
+    expect(err).toBeInstanceOf(McpError);
+    expect(err?.data).toMatchObject({
+      endpoint: '/schedules/schedule_a/efile/',
+      unknown_parameters: [
+        'contributor_id',
+        'contributor_zip',
+        'file_number',
+        'is_individual',
+        'last_index',
+        'two_year_transaction_period',
+      ],
+    });
   });
 });
 
