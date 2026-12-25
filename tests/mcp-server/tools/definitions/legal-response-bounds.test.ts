@@ -57,8 +57,7 @@ const bytes = (value: string) => encoder.encode(value).length;
 /* ------------------------------------------------------------------ */
 
 type ArraySpec =
-  | { $strings: number[] }
-  | { $entries: { template: Row; pad: string; sizes: number[] } };
+  { $strings: number[] } | { $entries: { template: Row; pad: string; sizes: number[] } };
 
 /**
  * The three heaviest MURs measured live (`/legal/docs/murs/{6916,7594,8123}`).
